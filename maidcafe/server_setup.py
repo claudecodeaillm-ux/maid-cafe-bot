@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import logging
+import re
 
 import discord
 
@@ -51,9 +52,21 @@ async def _ensure_role(guild: discord.Guild, name: str, color: int) -> discord.R
         name=name, color=discord.Color(color), reason="메이드 카페 자동 세팅")
 
 
+def _normalize_channel_name(name: str) -> str:
+    return re.sub(r"[\s,]+", "-", name.strip()).lower()
+
+
+def _find_text_channel(guild: discord.Guild, name: str) -> discord.TextChannel | None:
+    target = _normalize_channel_name(name)
+    for ch in guild.text_channels:
+        if ch.name == name or _normalize_channel_name(ch.name) == target:
+            return ch
+    return None
+
+
 async def _ensure_channel(guild: discord.Guild, category: discord.CategoryChannel,
                           name: str, topic: str) -> discord.TextChannel:
-    ch = discord.utils.get(guild.text_channels, name=name)
+    ch = _find_text_channel(guild, name)
     if ch is not None:
         if ch.category_id != category.id:
             try:
@@ -83,7 +96,7 @@ async def setup_guild(cafe: Cafe, guild: discord.Guild, *,
 
     ids: dict[str, int] = {}
     for key, name, topic in CHANNELS:
-        existed = discord.utils.get(guild.text_channels, name=name) is not None
+        existed = _find_text_channel(guild, name) is not None
         ch = await _ensure_channel(guild, category, name, topic)
         ids[key] = ch.id
         (summary["existing"] if existed else summary["created"]).append(name)
@@ -111,29 +124,44 @@ async def setup_guild(cafe: Cafe, guild: discord.Guild, *,
     if post_cards:
         channel = guild.get_channel(ids["profile"])
         if isinstance(channel, discord.TextChannel):
+            existing_pins = []
             try:
-                await channel.purge(limit=20, check=lambda m: m.author.bot and m.pinned is False)
+                existing_pins = await channel.pins()
             except (discord.HTTPException, AttributeError):
                 pass
-            for p in ALL:
-                fans = cafe.store.top_fans(p.key, 1)
-                top = (fans[0].get("name") or "손님") if fans else ""
-                data = render.profile_card(p, fan_count=len(cafe.store.top_fans(p.key, 100)),
-                                           top_fan=top)
-                embed = _card_embed(data, p)
-                ok = await _post_card(cafe, guild, channel, p, embed)
-                if ok:
-                    summary["cards"] += 1
-            # 환영 안내
+            if len(existing_pins) < len(ALL):
+                try:
+                    await channel.purge(limit=20, check=lambda m: m.author.bot and m.pinned is False)
+                except (discord.HTTPException, AttributeError):
+                    pass
+                for p in ALL:
+                    fans = cafe.store.top_fans(p.key, 1)
+                    top = (fans[0].get("name") or "손님") if fans else ""
+                    data = render.profile_card(p, fan_count=len(cafe.store.top_fans(p.key, 100)),
+                                               top_fan=top)
+                    embed = _card_embed(data, p)
+                    ok = await _post_card(cafe, guild, channel, p, embed)
+                    if ok:
+                        summary["cards"] += 1
+            # 환영 안내 (이미 올라가 있으면 중복 게시하지 않음)
             lobby = guild.get_channel(ids["lobby"])
             if isinstance(lobby, discord.TextChannel):
-                view = _menu_view(cafe)
+                has_welcome = False
                 try:
-                    await lobby.send(
-                        embed=_to_embed(render.help_embed()),
-                        view=view, allowed_mentions=discord.AllowedMentions.none())
-                except discord.HTTPException:
+                    async for msg in lobby.history(limit=5):
+                        if msg.author.bot:
+                            has_welcome = True
+                            break
+                except (discord.HTTPException, AttributeError):
                     pass
+                if not has_welcome:
+                    view = _menu_view(cafe)
+                    try:
+                        await lobby.send(
+                            embed=_to_embed(render.help_embed()),
+                            view=view, allowed_mentions=discord.AllowedMentions.none())
+                    except discord.HTTPException:
+                        pass
 
     # 서버 닉네임은 각 봇이 on_ready 에서 스스로 맞춥니다 (MaidClient.sync_nickname)
     return summary
