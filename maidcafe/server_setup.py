@@ -216,9 +216,15 @@ def invite_url(client_id: int, perms: int) -> str:
                                    scopes=("bot", "applications.commands"))
 
 
-REQUIRED_PERMS = (discord.Permissions.manage_channels | discord.Permissions.manage_roles
-                  | discord.Permissions.manage_nicknames
-                  | discord.Permissions.send_messages | discord.Permissions.embed_links
-                  | discord.Permissions.attach_files | discord.Permissions.read_message_history
-                  | discord.Permissions.add_reactions | discord.Permissions.manage_messages
-                  | discord.Permissions.moderate_members).value
+REQUIRED_PERMS = discord.Permissions(
+    manage_channels=True,
+    manage_roles=True,
+    manage_nicknames=True,
+    send_messages=True,
+    embed_links=True,
+    attach_files=True,
+    read_message_history=True,
+    add_reactions=True,
+    manage_messages=True,
+    moderate_members=True,
+).value
