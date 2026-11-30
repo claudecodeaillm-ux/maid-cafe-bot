@@ -39,7 +39,7 @@ def to_embed(data: dict) -> discord.Embed:
 async def take_order(cafe: Cafe, interaction: discord.Interaction,
                      preferred: Persona | None, item: menu.MenuItem) -> None:
     if not interaction.response.is_done():
-        await interaction.response.defer()
+        await interaction.response.defer(ephemeral=True)
 
     uid = interaction.user.id
     name = getattr(interaction.user, "display_name", None) or interaction.user.name
@@ -54,14 +54,16 @@ async def take_order(cafe: Cafe, interaction: discord.Interaction,
     )
     ctx = cafe.context(uid, name, maid.key)
     line = await cafe.engine.reply(maid, f"{item.name} 주문할게요", ctx)
+    receipt = to_embed(render.receipt_embed(maid, item, result))
 
     sent = False
     if interaction.channel is not None:
         sent = bool(await cafe.say_as(maid.key, interaction.channel, content=line))
+        if sent:
+            await cafe.say_as(maid.key, interaction.channel, embed=receipt)
+            await interaction.followup.send(f"{maid.emoji} {maid.name}에게 주문을 전달했어요!", ephemeral=True)
     if not sent:
-        await interaction.followup.send(content=line)
-
-    await interaction.followup.send(embed=to_embed(render.receipt_embed(maid, item, result)))
+        await interaction.followup.send(content=line, embed=receipt)
 
     if interaction.guild is not None:
         role = result.rank

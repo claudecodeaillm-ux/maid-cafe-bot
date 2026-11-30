@@ -63,7 +63,18 @@ class Cafe:
         if rt is None or channel is None:
             return None
         try:
-            return await rt.client.say(channel, **kwargs)
+            cid = getattr(channel, "id", None)
+            target = None
+            get_ch = getattr(rt.client, "get_channel", None)
+            if cid is not None and callable(get_ch):
+                target = get_ch(cid)
+            if target is None and cid is not None:
+                fetch_ch = getattr(rt.client, "fetch_channel", None)
+                if callable(fetch_ch):
+                    target = await fetch_ch(cid)
+            if target is None:
+                target = channel
+            return await rt.client.say(target, **kwargs)
         except Exception:                      # noqa: BLE001
             import logging
             logging.getLogger("maidcafe.cafe").warning("메이드 발화 실패", exc_info=True)
