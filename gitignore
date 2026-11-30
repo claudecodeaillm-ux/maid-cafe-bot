@@ -1,0 +1,21 @@
+# 봇 토큰·키
+.env
+*.env
+!.env.example
+
+# 데이터
+data/
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+
+# 파이썬
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# 에디터
+.vscode/
+.idea/
+.DS_Store
