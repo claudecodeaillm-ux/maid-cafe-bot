@@ -186,10 +186,12 @@ CHATTER_INTERVAL_MIN=7    # 대화 주기(분)
 더 자유로운 대화를 원하면:
 
 1. [build.nvidia.com](https://build.nvidia.com) 가입 (카드 등록 없음)
-2. 아무 모델(예: `meta/llama-3.1-8b-instruct`) → **Get API Key**
+2. 아무 챗 모델(예: `google/gemma-3-12b-it`) → **Get API Key**
 3. `.env` 에 `NVIDIA_API_KEY=nvapi-...` 저장
 
-- 기본 모델: `meta/llama-3.1-8b-instruct` (빠름) — `NVIDIA_MODEL` 로 변경 가능
+- 기본 모델: `google/gemma-3-12b-it` — `NVIDIA_MODEL` 로 변경 가능
+- NIM 카탈로그에서 모델이 단종(HTTP 410)되면 **후보 목록에서 자동으로 다음 모델로** 넘어갑니다
+  (`google/gemma-3-12b-it` → `nvidia/nemotron-3.5-lightning-30b-a3b` → `z-ai/glm-5.3-flash` → `moonshotai/kimi-k3.1-pro`)
 - AI가 느리거나 한도에 걸리면 **자동으로 로컬 대사로 대체**됩니다 (끊김 없음)
 - 호감도·레벨·도장·시간대가 프롬프트에 들어가서 관계가 이어집니다
 - `AI_ENABLED=false` 로 끌 수 있습니다
