@@ -1,19 +1,42 @@
 """NVIDIA NIM (무료) — OpenAI 호환 chat/completions 클라이언트.
 
 API 키가 없으면 이 모듈은 쓰이지 않고 로컬 대사 엔진으로 동작합니다.
+
+NIM 카탈로그는 수시로 바뀝니다(모델 단종 = HTTP 410). 그래서 모델 하나를
+고정하지 않고 **후보 목록**을 순서대로 시도합니다. 설정한 모델이 단종되면
+자동으로 다음 모델로 넘어가고, 성공한 모델은 그 프로세스 동안 계속 씁니다.
 """
 from __future__ import annotations
 
 import asyncio
+import logging
 from dataclasses import dataclass
 from typing import Any, Sequence
 
-DEFAULT_MODEL = "meta/llama-3.1-8b-instruct"
+log = logging.getLogger("maidcafe.ai")
+
+# 2026-12-01 기준 hostded 카탈로그(GET /v1/models)에서 확인한 챗 모델들
+DEFAULT_MODEL = "google/gemma-3-12b-it"
+FALLBACK_MODELS: tuple[str, ...] = (
+    "google/gemma-3-12b-it",
+    "nvidia/nemotron-3.5-lightning-30b-a3b",
+    "z-ai/glm-5.3-flash",
+    "moonshotai/kimi-k3.1-pro",
+)
 DEFAULT_BASE = "https://integrate.api.nvidia.com/v1"
 
 
 class NvidiaError(RuntimeError):
     pass
+
+
+def model_unavailable(exc: BaseException) -> bool:
+    """모델 자체가 사라진 오류(단종 410·없는 모델 404·잘못된 모델명 400)."""
+    text = str(exc).lower()
+    return any(token in text for token in (
+        "http 410", "http 404", "end of life", "no longer available",
+        "model not found", "invalid model", "unknown model",
+    ))
 
 
 @dataclass
@@ -25,18 +48,28 @@ class NvidiaChat:
     max_tokens: int = 180
     temperature: float = 0.9
     max_concurrency: int = 3
+    fallback_models: tuple[str, ...] = FALLBACK_MODELS
 
     def __post_init__(self) -> None:
         self.base_url = (self.base_url or DEFAULT_BASE).rstrip("/")
         self._session = None
         self._sem = asyncio.Semaphore(max(1, self.max_concurrency))
 
+    # ── 설정 ────────────────────────────────────────────────
+    def candidates(self) -> list[str]:
+        out = [self.model]
+        for model in self.fallback_models:
+            if model and model not in out:
+                out.append(model)
+        return out
+
     # ── 요청 본문 (테스트용으로 분리) ─────────────────────────
-    def build_payload(self, messages: Sequence[dict[str, str]],
-                      *, temperature: float | None = None,
-                      max_tokens: int | None = None) -> dict[str, Any]:
+    def build_payload(self, messages: Sequence[dict[str, str]], *,
+                      temperature: float | None = None,
+                      max_tokens: int | None = None,
+                      model: str | None = None) -> dict[str, Any]:
         return {
-            "model": self.model,
+            "model": model or self.model,
             "messages": [{"role": m["role"], "content": m["content"]} for m in messages],
             "temperature": self.temperature if temperature is None else temperature,
             "top_p": 0.95,
@@ -68,10 +101,11 @@ class NvidiaChat:
             )
         return self._session
 
-    async def complete(self, messages: Sequence[dict[str, str]], *,
+    async def _request(self, model: str, messages: Sequence[dict[str, str]], *,
                        temperature: float | None = None,
                        max_tokens: int | None = None) -> str:
-        payload = self.build_payload(messages, temperature=temperature, max_tokens=max_tokens)
+        payload = self.build_payload(messages, temperature=temperature,
+                                     max_tokens=max_tokens, model=model)
         async with self._sem:
             session = await self._ensure_session()
             try:
@@ -85,6 +119,27 @@ class NvidiaChat:
             except asyncio.TimeoutError as exc:
                 raise NvidiaError("timeout") from exc
         return extract_content(data)
+
+    async def complete(self, messages: Sequence[dict[str, str]], *,
+                       temperature: float | None = None,
+                       max_tokens: int | None = None) -> str:
+        last_error: NvidiaError | None = None
+        for model in self.candidates():
+            try:
+                text = await self._request(model, messages, temperature=temperature,
+                                           max_tokens=max_tokens)
+            except NvidiaError as exc:
+                if not model_unavailable(exc):
+                    raise
+                last_error = exc
+                log.warning("NIM 모델 사용 불가(%s) → 다음 모델로 넘어갑니다: %s",
+                            model, str(exc)[:120])
+                continue
+            if model != self.model:
+                log.info("NIM 모델을 %s 로 교체했습니다.", model)
+                self.model = model
+            return text
+        raise last_error or NvidiaError("사용 가능한 NIM 모델이 없습니다.")
 
     async def close(self) -> None:
         if self._session is not None and not self._session.closed:

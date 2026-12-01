@@ -74,7 +74,7 @@ def _as_int(value: str | None) -> int | None:
 class Settings:
     tokens: list[str]
     nvidia_api_key: str = ""
-    nvidia_model: str = "meta/llama-3.1-8b-instruct"
+    nvidia_model: str = "google/gemma-3-12b-it"
     nvidia_base_url: str = "https://integrate.api.nvidia.com/v1"
     db_path: Path = field(default_factory=lambda: ROOT / "data" / "maidcafe.sqlite3")
     hall_channel: str = "카페-홀"
@@ -131,7 +131,7 @@ class Settings:
         return cls(
             tokens=tokens,
             nvidia_api_key=env.get("NVIDIA_API_KEY", "").strip(),
-            nvidia_model=(env.get("NVIDIA_MODEL") or "meta/llama-3.1-8b-instruct").strip(),
+            nvidia_model=(env.get("NVIDIA_MODEL") or "google/gemma-3-12b-it").strip(),
             nvidia_base_url=(env.get("NVIDIA_BASE_URL")
                              or "https://integrate.api.nvidia.com/v1").strip().rstrip("/"),
             db_path=Path(db) if db else ROOT / "data" / "maidcafe.sqlite3",
