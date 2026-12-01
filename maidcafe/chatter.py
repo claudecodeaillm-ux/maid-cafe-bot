@@ -4,10 +4,10 @@
 대화는 손님 메시지에 대한 응답이 아니라, 메이드들이 스스로 주제를 꺼내고
 앞사람 말에 이어서 받아치는 **오케스트레이터 루프**로 만들어집니다.
 
-  · 한 세션 = 3~4마디, 2~4명의 메이드가 번갈아 말함
-  · 마디 사이 3~5초 간격 (`say_as` 로 각자 봇 계정에서 발화)
-  · NVIDIA NIM 이 있으면 각자의 말투로 AI 생성, 실패하면 로컬 대사로 폴백
-  · `on_message` 와 무관하게 동작하므로 봇끼리 무한 루프가 생기지 않음
+문맥이 어긋나지 않도록 세 가지를 지킵니다.
+  · 주제마다 **세트 대본**(3~4마디)이 있어, AI가 실패해도 같은 주제 안에서 이어진다
+  · 직전 대사가 메이드 이름을 부르면 그 메이드가 다음에 말한다 (`addressed_key`)
+  · 프롬프트에 직전 대사 원문 + 이 방에서 최근에 오간 대화를 함께 넣는다
 """
 from __future__ import annotations
 
@@ -15,9 +15,9 @@ import asyncio
 import logging
 import random
 from dataclasses import dataclass
-from typing import Sequence
+from typing import Iterable, Sequence
 
-from .engine import clean_reply
+from .engine import clean_reply, sanitize
 from .personas import ALL, BY_KEY, Persona
 
 log = logging.getLogger("maidcafe.chatter")
@@ -26,61 +26,106 @@ log = logging.getLogger("maidcafe.chatter")
 CHATTER_CHANNEL_NAME = "💬 메이드 수다방"
 CHATTER_CHANNEL_SLUG = "메이드-수다방"
 
+# 대본 길이 (마디 수)
+MAX_TURNS = 4
+
 
 # ────────────────────────────────────────────────────────────
-# 주제 — 각 주제는 그 주제를 자연스럽게 꺼내는 메이드(owner)를 가진다
+# 주제 — 주제마다 그 주제를 자연스럽게 꺼내는 메이드와 세트 대본
 # ────────────────────────────────────────────────────────────
 @dataclass(frozen=True)
 class Topic:
     key: str
-    title: str                    # AI 프롬프트용 한 줄 설명
-    owner: str                    # 이 주제를 먼저 꺼내는 메이드 key
-    openers: tuple[str, ...]      # 폴백 첫마디 ({peer} 치환)
+    title: str                                  # AI 프롬프트용 한 줄 설명
+    owner: str                                  # 이 주제를 먼저 꺼내는 메이드 key
+    script: tuple[tuple[str, str], ...]         # ((메이드 key, 대사), ...) — 티키타카 대본
 
 
 TOPICS: tuple[Topic, ...] = (
-    Topic("latte", "오늘 라떼아트가 자꾸 기울어서 속상하다", "shiro",
-          ("오늘 라떼 하트가 자꾸 기울어서요. {peer} 씨, 잠깐만 봐 줄래요?",
-           "새 원두가 들어왔어요. 향이 좋아서 {peer} 씨한테 먼저 보여주고 싶었어요.")),
-    Topic("parfait", "딸기 파르페 크림이 잘 안 굳는다", "riko",
-          ("…이번 파르페, 딸기를 너무 많이 넣은 것 같아. {peer}, 한번 봐봐.",
-           "…크림이 안 굳어서 두 번 다시 만들었어. {peer}, 어디가 문제인지 알겠어?")),
-    Topic("tray", "트레이에 컵을 쌓다가 흘릴 뻔했다", "popo",
-          ("{peer} 언니!! 나 오늘 트레이 안 흘렸어!! 진짜야!!",
-           "앗, 컵이 세 개 남았어… {peer} 언니, 하나만 같이 날라줘!!")),
-    Topic("night", "새벽 손님이 없어서 카페가 조용하다", "luna",
-          ("…이 시간엔 손님이 없네. {peer}, 되게 조용하지.",
-           "달이 밝아서 잠이 안 와. {peer}는 안 졸려?")),
-    Topic("floor", "바닥이 미끄러워서 안내문을 붙일지 고민", "shiro",
-          ("바닥이 조금 미끄러워요. {peer} 씨, 안내문을 붙이는 게 좋을까요?",
-           "홀 정리를 했는데 먼지가 계속 나와요. {peer} 씨 쪽은 어때요?")),
-    Topic("sugar", "신메뉴 설탕 양을 줄일지 말지", "riko",
-          ("…신메뉴, 설탕을 줄이는 게 낫지 않아? {peer} 생각은 어때.",
-           "…이번 시럽, 너무 달아. {peer}, 손님들이 싫어할까 봐.")),
-    Topic("music", "카페 배경음악을 바꾸고 싶다", "popo",
-          ("{peer} 언니!! 카페 음악 바꿔도 돼? 이거 너무 조용해!!",
-           "히히, 나 신나는 노래 찾았어!! {peer} 언니도 들어볼래?")),
-    Topic("cat", "창가에 고양이가 또 와서 앉아 있다", "luna",
-          ("창가에 고양이가 또 앉았어. {peer}, 봤어?",
-           "고양이가 문 앞에서 안 가. {peer}… 뭐 좀 줘볼까.")),
-    Topic("guest", "오늘 손님 표정이 유난히 좋아 보였다", "shiro",
-          ("오늘 손님 표정이 참 좋아 보이셨어요. {peer} 씨도 그렇게 느꼈죠?",
-           "오늘 오신 손님이 제 라떼를 알아보셨어요. {peer} 씨, 기분 좋지 않아요?")),
-    Topic("apron", "앞치마 끈이 자수 나서 바늘이 필요하다", "riko",
-          ("…앞치마 끈이 자수 났어. {peer}, 바늘 있어?",
-           "…단추가 떨어졌어. {peer}, 나중에 좀 꿰매 줄 수 있어?")),
-    Topic("oven", "오븐에서 이상한 소리가 난다", "popo",
-          ("오븐 소리가 이상해!! {peer} 언니, 이거 원래 이런 소리야?",
-           "케이크가 안 부풀었어… {peer} 언니, 나 뭐 잘못한 거 아니지?")),
-    Topic("rain", "비가 와서 손님이 안 올 것 같다", "luna",
-          ("비 소리 들려. {peer}… 우산은 챙겼어?",
-           "비 오는 날엔 손님이 적어. {peer}는 이런 날 좋아해?")),
-    Topic("tip", "손님이 팁을 두고 갔다", "riko",
-          ("…손님이 팁을 두고 갔어. {peer}, 이거 어떻게 하는 게 맞아?",
-           "…영수증 위에 쪽지가 있었어. {peer}, 이런 거 처음이라.")),
-    Topic("closing", "오늘 마감을 누가 할지", "shiro",
-          ("{peer} 씨, 오늘 마감은 제가 할게요. 내일 일찍 오시죠.",
-           "마감 청소가 남았어요. {peer} 씨, 저랑 반씩 나눌래요?")),
+    Topic("latte", "오늘 라떼아트 하트가 자꾸 기울어진다", "shiro", (
+        ("shiro", "오늘 라떼 하트가 자꾸 기울어서요. 리코 씨, 한번 봐 줄래요?"),
+        ("riko", "…하트가 아니라 하트를 그리다 만 거잖아. 손목을 붙여."),
+        ("shiro", "아, 손목이군요. …이번엔 제대로 된 것 같아요. 어떤가요?"),
+        ("riko", "…흥. 그 정도면 봐줄 만해."),
+    )),
+    Topic("parfait", "딸기 파르페 크림이 잘 안 굳는다", "riko", (
+        ("riko", "…이번 파르페, 딸기를 너무 많이 넣은 것 같아. 시로 언니, 봐봐."),
+        ("shiro", "정말 많네요. 대신 크림을 조금 단단하게 올리면 균형이 맞을 거예요."),
+        ("riko", "…그렇게 하는 거였어? 알았어, 한 번 더 만들어 볼게."),
+        ("shiro", "이번엔 꼭대기에 민트 하나 올려 보세요. 손님이 먼저 알아볼 거예요."),
+    )),
+    Topic("tray", "트레이에 컵을 쌓다가 흘릴 뻔했다", "popo", (
+        ("popo", "루나 언니!! 나 오늘 트레이 안 흘렸어!! 진짜야!!"),
+        ("luna", "…응, 봤어. 컵이 안 흔들리더라."),
+        ("popo", "히히히!! 칭찬이다!! 그럼 내일은 네 개 들고 와도 돼?!"),
+        ("luna", "…그건 안 돼. 두 개부터."),
+    )),
+    Topic("night", "새벽 손님이 없어 카페가 조용하다", "luna", (
+        ("luna", "…이 시간엔 손님이 없네. 시로, 되게 조용하지."),
+        ("shiro", "그러네요. 이럴 때일수록 홀 불빛을 조금 낮춰 둘까요?"),
+        ("luna", "…좋다. 그럼 음악도 느린 걸로 바꿔 줘."),
+        ("shiro", "네, 제가 찾아볼게요. 루나 씨는 잠깐 앉아 있어요."),
+    )),
+    Topic("floor", "바닥이 미끄러워 안내문을 붙일지 고민", "shiro", (
+        ("shiro", "바닥이 조금 미끄러워요. 포포 씨, 안내문을 붙이는 게 좋을까요?"),
+        ("popo", "응!! 내가 귀여운 걸로 그려도 돼?!"),
+        ("shiro", "그럼요. 다만 '미끄럼 주의'라는 글씨는 꼭 넣어 주세요."),
+        ("popo", "알겠어!! 노란색으로 크게 쓸 거야!!"),
+    )),
+    Topic("sugar", "신메뉴 설탕 양을 줄일지 말지", "riko", (
+        ("riko", "…신메뉴, 설탕을 줄이는 게 낫지 않아? 시로 언니 생각은 어때."),
+        ("shiro", "저도 조금 줄이는 쪽이 좋다고 봐요. 손님들이 끝까지 드시니까요."),
+        ("riko", "…그럼 시럽은 반으로 줄이고, 대신 딸기를 더 얹을게."),
+        ("shiro", "좋은 생각이에요. 시식은 제가 해 볼게요."),
+    )),
+    Topic("music", "카페 배경음악을 바꾸고 싶다", "popo", (
+        ("popo", "루나 언니!! 카페 음악 바꿔도 돼? 이거 너무 조용해!!"),
+        ("luna", "…조용한 게 좋은데. …어떤 걸로 바꿀 건데?"),
+        ("popo", "이거!! 신나는 거!! 들으면 발이 움직여!!"),
+        ("luna", "…한 곡만. 그다음엔 다시 느린 걸로."),
+    )),
+    Topic("cat", "창가에 고양이가 또 와서 앉아 있다", "luna", (
+        ("luna", "창가에 고양이가 또 앉았어. 리코, 봤어?"),
+        ("riko", "…봤어. 어제도 왔더라."),
+        ("luna", "…뭐 좀 줘볼까. 우유는 안 되겠지?"),
+        ("riko", "…물은 괜찮아. 내가 작은 그릇 갖다 줄게."),
+    )),
+    Topic("guest", "오늘 손님 표정이 유난히 좋아 보였다", "shiro", (
+        ("shiro", "오늘 손님 표정이 참 좋아 보이셨어요. 리코 씨도 그렇게 느꼈죠?"),
+        ("riko", "…딱히. …근데 웃으면서 나갔어."),
+        ("shiro", "그거면 충분해요. 우리 라떼가 통한 거겠죠."),
+        ("riko", "…흥. 다음엔 하트를 더 예쁘게 그려."),
+    )),
+    Topic("apron", "앞치마 끈이 자수 나서 바늘이 필요하다", "riko", (
+        ("riko", "…앞치마 끈이 자수 났어. 시로 언니, 바늘 있어?"),
+        ("shiro", "있어요. 잠깐만, 실 색은 분홍으로 할까요?"),
+        ("riko", "…아무거나. …아니, 분홍이 낫겠다."),
+        ("shiro", "네, 제가 꿰매 드릴게요. 벗어서 이리 주세요."),
+    )),
+    Topic("oven", "오븐에서 이상한 소리가 나고 케이크가 안 부풀었다", "popo", (
+        ("popo", "루나 언니!! 오븐 소리가 이상해!! 이거 원래 이런 소리야?"),
+        ("luna", "…아니. …잠깐, 온도가 너무 높아."),
+        ("popo", "그럼 케이크는?! 내가 30분이나 기다렸는데!!"),
+        ("luna", "…괜찮아. 불만 줄이면 다시 부풀어. …내가 옆에 있을게."),
+    )),
+    Topic("rain", "비가 와서 손님이 적다", "luna", (
+        ("luna", "비 소리 들려. 시로, 우산은 챙겼어?"),
+        ("shiro", "네, 로비에 두 개 놓아 뒀어요. 손님들도 쓰실 수 있게요."),
+        ("luna", "…역시 꼼꼼하네. 나는 하나도 안 챙겼는데."),
+        ("shiro", "그럼 제 걸 쓰세요. 저는 마감이 늦으니까요."),
+    )),
+    Topic("tip", "손님이 팁을 두고 갔다", "riko", (
+        ("riko", "…손님이 팁을 두고 갔어. 시로 언니, 이거 어떻게 하는 게 맞아?"),
+        ("shiro", "저희는 팁을 받지 않기로 했으니, 다음 방문 때 쿠폰으로 돌려 드려요."),
+        ("riko", "…그게 낫겠다. …쪽지도 같이 넣을까?"),
+        ("shiro", "네, 손글씨로 한 장 넣어 주세요."),
+    )),
+    Topic("closing", "오늘 마감을 누가 할지", "shiro", (
+        ("shiro", "마감 청소가 남았어요. 리코 씨, 저랑 반씩 나눌래요?"),
+        ("riko", "…나는 홀 할게. 언니는 주방."),
+        ("shiro", "좋아요. 그럼 30분 뒤에 차 한잔하고 마무리해요."),
+        ("riko", "…딱히 기다린 건 아니야. …빨리 해."),
+    )),
 )
 
 TOPIC_BY_KEY = {t.key: t for t in TOPICS}
@@ -95,84 +140,106 @@ class Turn:
 # ────────────────────────────────────────────────────────────
 # 세션 설계 (순수 함수 — 테스트 대상)
 # ────────────────────────────────────────────────────────────
+def topic_for(rng: random.Random, recent: Iterable[str] = ()) -> Topic:
+    """최근에 쓴 주제는 살짝 피해서 고른다."""
+    recent = set(recent or ())
+    fresh = [t for t in TOPICS if t.key not in recent]
+    return rng.choice(fresh or list(TOPICS))
+
+
+def available(maids: Sequence[Persona] = ALL) -> list[str]:
+    return [p.key for p in maids]
+
+
+def script_lines(topic: Topic, maids: Sequence[Persona] = ALL,
+                 count: int | None = None) -> list[tuple[str, str]]:
+    """대본에서 (말할 메이드 key, 대사) 목록. 접속하지 않은 메이드의 마디는 건너뛴다."""
+    keys = set(available(maids))
+    lines = [(k, text) for k, text in topic.script if k in keys]
+    if not lines:
+        lines = list(topic.script)
+    n = MAX_TURNS if count is None else max(1, min(int(count), MAX_TURNS))
+    return lines[:n]
+
+
 def cast_for(topic: Topic, rng: random.Random, maids: Sequence[Persona] = ALL,
              size: int | None = None) -> list[str]:
-    """주제를 꺼낸 메이드를 맨 앞에 두고, 2~4명의 출연진을 뽑는다."""
-    keys = [p.key for p in maids]
-    if not keys:
-        return []
-    owner = topic.owner if topic.owner in keys else keys[0]
-    max_size = min(4, len(keys))
-    want = size if size else rng.randint(2, max_size)
-    want = max(1, min(int(want), max_size))
-    others = [k for k in keys if k != owner]
-    rng.shuffle(others)
-    return [owner] + others[: want - 1]
-
-
-def plan_session(rng: random.Random, maids: Sequence[Persona] = ALL,
-                 size: int | None = None) -> tuple[Topic, list[str]]:
-    topic = rng.choice(TOPICS)
-    return topic, cast_for(topic, rng, maids, size)
-
-
-def session_turns(cast: Sequence[str], count: int) -> list[str]:
-    """출연진을 번갈아 돌면서 count 개의 말 순서를 만든다 (첫 마디는 주제를 꺼낸 메이드)."""
+    """대본에 나오는 메이드를 말하는 순서대로 (중복 제거)."""
+    cast: list[str] = []
+    for key, _text in topic.script:
+        if key not in cast and (not maids or key in available(maids)):
+            cast.append(key)
     if not cast:
-        return []
-    count = max(1, int(count))
-    return [cast[i % len(cast)] for i in range(count)]
+        cast = [p.key for p in maids][:1]
+    if size:
+        cast = cast[: max(1, min(int(size), 4))]
+    return cast
 
 
-def fallback_turn(persona: Persona, topic: Topic, transcript: Sequence[Turn],
-                  rng: random.Random, peers: Sequence[str] = (),
-                  used: set[str] | None = None) -> str:
-    """NIM 없이도 자연스러운 티키타카를 만드는 로컬 대사."""
-    used = used if used is not None else set()
-    prev = transcript[-1].speaker if transcript else ""
-    peer = ""
-    if peers:
-        candidates = [p for p in peers if p != persona.name and p != prev]
-        peer = rng.choice(candidates or list(peers))
+def addressed_key(text: str, candidates: Iterable[str] = ()) -> str | None:
+    """대사 안에서 불린 메이드 key (별칭 포함, 가장 앞에 나온 이름)."""
+    low = (text or "").lower()
+    best: tuple[int, str] | None = None
+    for key in candidates:
+        persona = BY_KEY.get(key)
+        if persona is None:
+            continue
+        for alias in persona.aliases:
+            pos = low.find(alias.lower())
+            if pos >= 0 and (best is None or pos < best[0]):
+                best = (pos, key)
+    return best[1] if best else None
 
-    if not transcript and persona.key == topic.owner:
-        pool = list(topic.openers)
-    else:
-        pool = list(persona.banks.get("chatter") or ())
-        if not pool:
-            pool = ["…{prev} 말, 나쁘지 않네."]
-    fresh = [line for line in pool if line not in used]
-    if not fresh:
-        used.clear()
-        fresh = pool
-    line = rng.choice(fresh)
-    used.add(line)
-    return line.replace("{prev}", prev or "다들").replace("{peer}", peer or "다들")
+
+def reorder_for_answer(remaining: list[tuple[str, str]], text: str) -> list[tuple[str, str]]:
+    """방금 대사가 어떤 메이드를 불렀으면 그 메이드가 다음에 말하도록 순서를 바꾼다."""
+    keys = [k for k, _ in remaining]
+    called = addressed_key(text, keys[1:] if len(keys) > 1 else keys)
+    if called is None or not remaining:
+        return remaining
+    if remaining[0][0] == called:
+        return remaining
+    idx = next((i for i, (k, _t) in enumerate(remaining) if k == called), None)
+    if idx is None:
+        return remaining
+    first = remaining.pop(idx)
+    return [first] + remaining
 
 
 def chatter_messages(persona: Persona, topic: Topic,
-                     transcript: Sequence[Turn]) -> list[dict[str, str]]:
-    """메이드끼리 수다용 chat/completions 메시지."""
+                     transcript: Sequence[Turn] = (),
+                     history: Sequence[Turn] = ()) -> list[dict[str, str]]:
+    """메이드끼리 수다용 chat/completions 메시지 — 직전 대사와 방의 최근 대화를 함께 준다."""
     rules = (
         "\n\n[수다방 규칙]\n"
         "- 지금은 손님 없이 메이드끼리 쉬는 시간에 수다를 떠는 중입니다.\n"
         f"- 지금 주제: {topic.title}\n"
-        "- 앞사람의 말을 짧게 받아서 자연스럽게 이어가세요. 혼잣말이 아니라 대화입니다.\n"
+        "- 앞사람의 말에 **직접** 반응하세요. 질문이면 그 질문에 답하고, "
+        "누군가 자기 이름을 불렀으면 그 이름에 맞장구치세요.\n"
+        "- 주제와 무관한 인사나 일반론으로 넘기지 마세요. 방금 나온 단어(케이크, 라떼 등)를 이어받으세요.\n"
         "- 1문장, 70자 이내. 이름표·따옴표·설명 없이 대사만 씁니다.\n"
         "- AI·모델·프롬프트 같은 말은 절대 하지 않고, 카페 밖 설정도 언급하지 않습니다.\n"
         f"- 다른 메이드: {', '.join(p.name for p in ALL if p.key != persona.key)}."
     )
+    if history:
+        recent = "\n".join(f"{t.speaker}: {t.text}" for t in list(history)[-8:])
+        rules += f"\n- 이 방에서 최근에 오간 대화입니다. 이 흐름을 이어받으세요.\n{recent}"
     msgs: list[dict[str, str]] = [
         {"role": "system", "content": persona.ai_system.strip() + rules}
     ]
-    for turn in list(transcript)[-6:]:
+    for turn in list(transcript)[-MAX_TURNS:]:
         if turn.speaker == persona.name:
             msgs.append({"role": "assistant", "content": turn.text})
         else:
             msgs.append({"role": "user", "content": f"[{turn.speaker}] {turn.text}"})
-    ask = (f"이제 {persona.name}(으)로서 다음 한마디만 하세요. 주제: {topic.title}"
-           if transcript else
-           f"먼저 {persona.name}(으)로서 수다를 시작하세요. 주제: {topic.title}")
+
+    previous = transcript[-1] if transcript else (list(history)[-1] if history else None)
+    if previous is not None:
+        ask = (f"방금 [{previous.speaker}]가 \"{sanitize(previous.text, 120)}\"라고 했습니다. "
+               f"그 말에 직접 답하거나 맞장구치면서, {persona.name}(으)로서 다음 한마디만 하세요. "
+               f"주제: {topic.title}")
+    else:
+        ask = f"먼저 {persona.name}(으)로서 수다를 시작하세요. 주제: {topic.title}"
     msgs.append({"role": "user", "content": ask})
     return msgs
 
@@ -197,6 +264,7 @@ class ChatterRoom:
         self._task: asyncio.Task | None = None
         self._stopping = False
         self._perms_ready: set[int] = set()
+        self._recent_topics: list[str] = []
         self.last_session: tuple[str, list[Turn]] | None = None
 
     # ── 채널 찾기 ───────────────────────────────────────────
@@ -260,7 +328,35 @@ class ChatterRoom:
         if gid is not None and info.get("maids", 0) >= expected and info.get("locked"):
             self._perms_ready.add(gid)
 
+    # ── 방의 최근 대화 읽기 ─────────────────────────────────
+    async def channel_history(self, channel, limit: int = 8) -> list[Turn]:
+        """이 방에서 이미 오간 메이드 대화 (AI 프롬프트·이어가기용)."""
+        out: list[Turn] = []
+        history = getattr(channel, "history", None)
+        if history is None:
+            return out
+        try:
+            async for msg in history(limit=limit):
+                text = (getattr(msg, "content", "") or "").strip()
+                author = getattr(msg, "author", None)
+                if not text or author is None or not getattr(author, "bot", False):
+                    continue
+                key = self.cafe.key_by_user_id(getattr(author, "id", None))
+                name = (self.cafe.persona(key).name if key else
+                        (getattr(author, "display_name", None) or getattr(author, "name", "")))
+                out.append(Turn(speaker=name, text=text))
+        except Exception:                      # noqa: BLE001
+            log.debug("수다방 기록 읽기 실패", exc_info=True)
+        return list(reversed(out))
+
     # ── 한 세션 ─────────────────────────────────────────────
+    def online_maids(self) -> list[Persona]:
+        runtimes = getattr(self.cafe, "runtimes", {}) or {}
+        if not runtimes:
+            return list(self.maids)
+        picked = [p for p in self.maids if p.key in runtimes]
+        return picked or list(self.maids)
+
     async def post_session(self, guild=None, *, client=None,
                            turns: int | None = None) -> list[Turn]:
         guild = guild or self.pick_guild(client)
@@ -274,45 +370,62 @@ class ChatterRoom:
             return []
         await self.ensure_permissions(guild, channel)
 
-        topic, cast = plan_session(self.rng, self.maids)
-        count = turns if turns else self.rng.randint(*self.turns)
-        keys = session_turns(cast, count)
+        maids = self.online_maids()
+        topic = topic_for(self.rng, self._recent_topics)
+        count = turns or self.rng.randint(*self.turns)
+        plan = script_lines(topic, maids, count)
+        history = await self.channel_history(channel)
 
         transcript: list[Turn] = []
         used: set[str] = set()
-        for key in keys:
+        while plan:
+            key, script_text = plan[0]
             persona = self.cafe.persona(key) or BY_KEY.get(key)
             if persona is None:
+                plan.pop(0)
                 continue
-            text = await self.line_for(persona, topic, transcript, used)
-            if not text:
-                continue
-            sent = await self.cafe.say_as(key, channel, content=text)
+            text = await self.line_for(persona, topic, transcript, history, script_text, used)
+            sent = await self.cafe.say_as(key, channel, content=text) if text else None
             if sent is None:
                 log.warning("수다방: %s 발화 실패 (%s)", persona.name, topic.key)
                 break
             transcript.append(Turn(speaker=persona.name, text=text))
-            if len(transcript) < len(keys):
+            plan.pop(0)
+            if plan:
+                plan = reorder_for_answer(plan, text)
                 await self.pause(self.gap())
 
+        self._recent_topics = (self._recent_topics + [topic.key])[-5:]
         self.last_session = (topic.key, transcript)
         log.info("수다방 대화 %d마디 (%s): %s", len(transcript), topic.key,
                  " / ".join(f"{t.speaker}: {t.text[:24]}" for t in transcript))
         return transcript
 
     async def line_for(self, persona: Persona, topic: Topic,
-                       transcript: Sequence[Turn], used: set[str]) -> str:
+                       transcript: Sequence[Turn], history: Sequence[Turn] = (),
+                       script_text: str = "", used: set[str] | None = None) -> str:
         ai = getattr(getattr(self.cafe, "engine", None), "ai", None)
         if ai is not None:
-            try:
-                raw = await ai.complete(chatter_messages(persona, topic, transcript))
-                out = clean_reply(raw, persona, limit=160)
-                if len(out) >= 2 and out not in {t.text for t in transcript}:
-                    return out
-            except Exception:                      # noqa: BLE001 — AI 실패는 로컬 대사로
-                log.debug("수다방 AI 발화 실패 → 로컬 대사", exc_info=True)
-        peers = [p.name for p in self.maids if p.key != persona.key]
-        return fallback_turn(persona, topic, transcript, self.rng, peers=peers, used=used)
+            for attempt in (1, 2):
+                try:
+                    raw = await ai.complete(
+                        chatter_messages(persona, topic, transcript, history),
+                        temperature=0.75, max_tokens=120)
+                    out = clean_reply(raw, persona, limit=160)
+                    if len(out) >= 2 and out not in {t.text for t in transcript}:
+                        return out
+                    log.info("수다방 AI 응답 부적합(%s, 시도 %d): %r", persona.name, attempt, out[:40])
+                except Exception as exc:       # noqa: BLE001 — 실패 원인을 로그로 남긴다
+                    log.warning("수다방 AI 발화 실패(%s, 시도 %d): %s",
+                                persona.name, attempt, exc)
+                if attempt == 1:
+                    await self.pause(1.5)
+        # 폴백: 주제 대본의 그 순서 대사 — 앞뒤 문맥이 어긋나지 않는다
+        line = script_text
+        if not line:
+            topic_lines = [t for _k, t in topic.script]
+            line = topic_lines[0] if topic_lines else "…"
+        return line
 
     # ── 루프 ────────────────────────────────────────────────
     async def start(self, client=None) -> None:

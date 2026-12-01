@@ -68,8 +68,10 @@ class NvidiaChat:
             )
         return self._session
 
-    async def complete(self, messages: Sequence[dict[str, str]]) -> str:
-        payload = self.build_payload(messages)
+    async def complete(self, messages: Sequence[dict[str, str]], *,
+                       temperature: float | None = None,
+                       max_tokens: int | None = None) -> str:
+        payload = self.build_payload(messages, temperature=temperature, max_tokens=max_tokens)
         async with self._sem:
             session = await self._ensure_session()
             try:
