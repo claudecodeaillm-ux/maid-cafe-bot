@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import random
+import re
 from dataclasses import dataclass
 from typing import Iterable, Sequence
 
@@ -236,7 +237,10 @@ def style_problem(persona: Persona, text: str) -> str | None:
         return "너무 긴 대사"
     if persona.speech == "반말" and any(mark in t for mark in FORMAL_MARKERS):
         return "반말 캐릭터에 존댓말"
-    if t.count("!!") > 1:
+    if re.search(r"[A-Za-z]{3,}", t):
+        return "영문 단어 섞임"
+    limit = 2 if persona.key == "popo" else 1      # 포포는 원래 느낌표를 두 번 쓴다
+    if t.count("!!") > limit:
         return "느낌표 반복"
     if persona.key == "popo" and t.count("히히") > 1:
         return "감탄사 반복"
