@@ -30,11 +30,8 @@ FALLBACK_MODELS: tuple[str, ...] = (
 )
 # 수다방은 대화 품질 위주 — 큰 모델을 먼저 시도하고, 느리면 빠른 모델로 내려온다
 CHATTER_MODELS: tuple[str, ...] = (
-    "z-ai/glm-5.3-flash",
-    "mistralai/mistral-large-4-1t-a52b",
-    "moonshotai/kimi-k3.1-pro",
-    "nvidia/nemotron-3-ultra-550b-a55b",
-    "nvidia/nemotron-3.5-lightning-30b-a3b",
+    "z-ai/glm-5.3-flash",                      # 품질 우선
+    "nvidia/nemotron-3.5-lightning-30b-a3b",   # 느리면 바로 이쪽 (실서버 확인됨)
 )
 DEFAULT_BASE = "https://integrate.api.nvidia.com/v1"
 
@@ -179,7 +176,7 @@ class NvidiaChat:
                 if reason == "timeout":
                     last_error = exc
                     self._timeouts[model] = self._timeouts.get(model, 0) + 1
-                    if self._timeouts[model] >= 2:
+                    if self._timeouts[model] >= 1:
                         self._bad_models.add(model)
                     log.warning("NIM 모델 응답 지연(%s) → 다음 모델로 넘어갑니다", model)
                     continue
