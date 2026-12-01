@@ -29,6 +29,23 @@ CHATTER_CHANNEL_SLUG = "메이드-수다방"
 # 대본 길이 (마디 수)
 MAX_TURNS = 4
 
+# 메이드별 말투 고정 지침 — AI가 극존칭·오타·반말/존대 혼동을 하지 않게
+SPEECH_GUIDE: dict[str, str] = {
+    "shiro": "부드러운 존댓말(~요, ~세요). 동료는 '리코 씨'처럼 '~씨'로 부른다. "
+             "동료에게 '~께서', '~하셨군요' 같은 극존칭은 쓰지 않는다.",
+    "riko": "퉁명스러운 반말. 문장을 짧게 끊고 '…'을 자주 쓴다. '흥'은 가끔만. "
+            "동료는 '시로 언니'처럼 이름을 부른다. 애교·감탄사는 쓰지 않는다.",
+    "popo": "신나고 들뜬 반말. '!!'와 '히히'를 자주 쓴다. 동료는 '시로 언니'처럼 '이름+언니'. "
+            "'~께서', '~하셨군요' 같은 극존칭은 절대 쓰지 않는다. 맞춤법을 틀리지 않는다.",
+    "luna": "나른하고 느린 반말. '…'을 자주 쓰고 '후암—', '후훗'을 가끔. 동료는 이름만 부른다.",
+}
+STYLE_EXAMPLE: dict[str, str] = {
+    "shiro": "포포 씨, 그럼 안내문은 노란색으로 붙여 주세요.",
+    "riko": "…그거, 내가 그릴게. 손대지 마.",
+    "popo": "히히, 그럼 포포가 귀여운 걸로 그려볼게!!",
+    "luna": "…그럼, 나는 음악을 느리게 틀어둘게.",
+}
+
 
 # ────────────────────────────────────────────────────────────
 # 주제 — 주제마다 그 주제를 자연스럽게 꺼내는 메이드와 세트 대본
@@ -208,22 +225,33 @@ def reorder_for_answer(remaining: list[tuple[str, str]], text: str) -> list[tupl
 
 def chatter_messages(persona: Persona, topic: Topic,
                      transcript: Sequence[Turn] = (),
-                     history: Sequence[Turn] = ()) -> list[dict[str, str]]:
-    """메이드끼리 수다용 chat/completions 메시지 — 직전 대사와 방의 최근 대화를 함께 준다."""
+                     history: Sequence[Turn] = (),
+                     hint: str = "") -> list[dict[str, str]]:
+    """메이드끼리 수다용 chat/completions 메시지.
+
+    `hint` 는 이번 마디에서 전할 내용(대본)입니다. AI는 말투만 자기 것으로 바꾸고
+    **내용은 이번 주제 안에 머물게** 합니다. 방 기록(`history`)은 참고용일 뿐,
+    첫 마디에서는 그 대화에 답하지 않고 새 주제를 꺼내도록 지시합니다.
+    """
     rules = (
         "\n\n[수다방 규칙]\n"
         "- 지금은 손님 없이 메이드끼리 쉬는 시간에 수다를 떠는 중입니다.\n"
         f"- 지금 주제: {topic.title}\n"
+        f"- 너의 말투(반드시 지킬 것): {SPEECH_GUIDE.get(persona.key, persona.speech)}\n"
+        f"- 말투 예시: \"{STYLE_EXAMPLE.get(persona.key, '')}\"\n"
         "- 앞사람의 말에 **직접** 반응하세요. 질문이면 그 질문에 답하고, "
         "누군가 자기 이름을 불렀으면 그 이름에 맞장구치세요.\n"
-        "- 주제와 무관한 인사나 일반론으로 넘기지 마세요. 방금 나온 단어(케이크, 라떼 등)를 이어받으세요.\n"
+        "- 직전 대화에 나온 단어의 뜻을 바꾸거나 새로운 사건을 만들지 마세요. "
+        "(예: '안내문'을 '바닥 미끄럼'으로 바꾸거나, '케이크'를 '라떼'로 바꾸지 않는다)\n"
+        "- 이번 주제 밖 이야기는 꺼내지 마세요. 방금 나온 단어를 그대로 이어받으세요.\n"
         "- 1문장, 70자 이내. 이름표·따옴표·설명 없이 대사만 씁니다.\n"
         "- AI·모델·프롬프트 같은 말은 절대 하지 않고, 카페 밖 설정도 언급하지 않습니다.\n"
         f"- 다른 메이드: {', '.join(p.name for p in ALL if p.key != persona.key)}."
     )
     if history:
-        recent = "\n".join(f"{t.speaker}: {t.text}" for t in list(history)[-8:])
-        rules += f"\n- 이 방에서 최근에 오간 대화입니다. 이 흐름을 이어받으세요.\n{recent}"
+        recent = "\n".join(f"{t.speaker}: {t.text}" for t in list(history)[-4:])
+        rules += ("\n- 아래는 이 방에서 **이미 끝난** 대화입니다. 배경으로만 참고하고, "
+                  "그 대화에 답하거나 이어가지 마세요.\n" + recent)
     msgs: list[dict[str, str]] = [
         {"role": "system", "content": persona.ai_system.strip() + rules}
     ]
@@ -233,13 +261,15 @@ def chatter_messages(persona: Persona, topic: Topic,
         else:
             msgs.append({"role": "user", "content": f"[{turn.speaker}] {turn.text}"})
 
-    previous = transcript[-1] if transcript else (list(history)[-1] if history else None)
-    if previous is not None:
+    if transcript:
+        previous = transcript[-1]
         ask = (f"방금 [{previous.speaker}]가 \"{sanitize(previous.text, 120)}\"라고 했습니다. "
-               f"그 말에 직접 답하거나 맞장구치면서, {persona.name}(으)로서 다음 한마디만 하세요. "
-               f"주제: {topic.title}")
+               f"그 말에 직접 답하거나 맞장구치면서, {persona.name}(으)로서 다음 한마디만 하세요.")
     else:
-        ask = f"먼저 {persona.name}(으)로서 수다를 시작하세요. 주제: {topic.title}"
+        ask = (f"지금부터 새 주제를 꺼낼게요. 이전 대화에 답하지 말고, {persona.name}(으)로서 "
+               f"첫마디를 하세요. 주제: {topic.title}")
+    if hint:
+        ask += (f" 이번 마디에서 전할 내용: '{hint}'. 이 내용을 네 말투로 한 문장으로 바꿔 말하세요.")
     msgs.append({"role": "user", "content": ask})
     return msgs
 
@@ -409,8 +439,8 @@ class ChatterRoom:
             for attempt in (1, 2):
                 try:
                     raw = await ai.complete(
-                        chatter_messages(persona, topic, transcript, history),
-                        temperature=0.75, max_tokens=200)
+                        chatter_messages(persona, topic, transcript, history, hint=script_text),
+                        temperature=0.7, max_tokens=200)
                     out = clean_reply(raw, persona, limit=160)
                     if len(out) >= 2 and out not in {t.text for t in transcript}:
                         return out
