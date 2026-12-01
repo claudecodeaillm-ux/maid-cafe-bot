@@ -196,6 +196,7 @@ class ChatterRoom:
         self._client = None
         self._task: asyncio.Task | None = None
         self._stopping = False
+        self._perms_ready: set[int] = set()
         self.last_session: tuple[str, list[Turn]] | None = None
 
     # ── 채널 찾기 ───────────────────────────────────────────
@@ -239,6 +240,26 @@ class ChatterRoom:
         if seconds > 0:
             await asyncio.sleep(seconds)
 
+    async def ensure_permissions(self, guild, channel) -> None:
+        """네 메이드 봇의 쓰기 권한을 한 번 더 맞춘다.
+
+        자동 세팅이 먼저 돌면 아직 로그인하지 않은 메이드가 빠질 수 있어서,
+        첫 수다 직전(모두 접속한 뒤)에 다시 적용한다. 네 명이 다 확인되어야
+        완료로 기록하고, 아니면 다음 세션에 또 시도한다.
+        """
+        gid = getattr(guild, "id", None)
+        if gid is not None and gid in self._perms_ready:
+            return
+        try:
+            from .server_setup import apply_chatter_permissions
+            info = await apply_chatter_permissions(self.cafe, guild, channel)
+        except Exception:                      # noqa: BLE001 — 권한 보정 실패해도 대화는 시도
+            log.debug("수다방 권한 재적용 실패", exc_info=True)
+            return
+        expected = len(getattr(self.cafe, "runtimes", {}) or {}) or len(self.maids)
+        if gid is not None and info.get("maids", 0) >= expected and info.get("locked"):
+            self._perms_ready.add(gid)
+
     # ── 한 세션 ─────────────────────────────────────────────
     async def post_session(self, guild=None, *, client=None,
                            turns: int | None = None) -> list[Turn]:
@@ -251,6 +272,7 @@ class ChatterRoom:
             log.warning("수다방: `%s` 채널이 없습니다. /카페세팅 으로 만들어 주세요.",
                         CHATTER_CHANNEL_NAME)
             return []
+        await self.ensure_permissions(guild, channel)
 
         topic, cast = plan_session(self.rng, self.maids)
         count = turns if turns else self.rng.randint(*self.turns)
