@@ -16,14 +16,27 @@ from typing import Any, Sequence
 log = logging.getLogger("maidcafe.ai")
 
 # 2026-12-01 기준 hostded 카탈로그(GET /v1/models)에서 확인한 챗 모델들
-DEFAULT_MODEL = "google/gemma-3-12b-it"
+DEFAULT_MODEL = "nvidia/nemotron-3.5-lightning-30b-a3b"
 FALLBACK_MODELS: tuple[str, ...] = (
-    "google/gemma-3-12b-it",
     "nvidia/nemotron-3.5-lightning-30b-a3b",
+    "nvidia/nemotron-3.5-bolt-e4b",
     "z-ai/glm-5.3-flash",
+    "google/gemma-3-4b-it",
+    "minimaxai/minimax-m3.1-flash",
     "moonshotai/kimi-k3.1-pro",
+    "mistralai/mistral-large-4-1t-a52b",
 )
 DEFAULT_BASE = "https://integrate.api.nvidia.com/v1"
+
+# 추론(reasoning) 모델은 "생각"에 토큰을 써서 대사(content)가 비어 나온다.
+# 이 모델들은 엔드포인트에서 생각을 끌 수 있는 옵션을 함께 보낸다.
+THINKING_MODELS: tuple[str, ...] = (
+    "nvidia/nemotron",
+    "z-ai/glm",
+    "moonshotai/kimi",
+    "minimaxai/minimax",
+    "stepfun-ai/step",
+)
 
 
 class NvidiaError(RuntimeError):
@@ -37,6 +50,18 @@ def model_unavailable(exc: BaseException) -> bool:
         "http 410", "http 404", "end of life", "no longer available",
         "model not found", "invalid model", "unknown model",
     ))
+
+
+def empty_output(exc: BaseException) -> bool:
+    """모델이 대사 없이 빈 응답만 준 경우 (추론 모델이 생각만 하다 끝난 경우 등)."""
+    return "빈 응답" in str(exc)
+
+
+def payload_extras(model: str) -> dict[str, Any]:
+    """모델별 추가 필드 — 추론 모델은 생각 끄기."""
+    if model.startswith(THINKING_MODELS):
+        return {"chat_template_kwargs": {"enable_thinking": False}}
+    return {}
 
 
 @dataclass
@@ -54,6 +79,7 @@ class NvidiaChat:
         self.base_url = (self.base_url or DEFAULT_BASE).rstrip("/")
         self._session = None
         self._sem = asyncio.Semaphore(max(1, self.max_concurrency))
+        self._bad_models: set[str] = set()
 
     # ── 설정 ────────────────────────────────────────────────
     def candidates(self) -> list[str]:
@@ -61,21 +87,25 @@ class NvidiaChat:
         for model in self.fallback_models:
             if model and model not in out:
                 out.append(model)
-        return out
+        usable = [m for m in out if m not in self._bad_models]
+        return usable or out
 
     # ── 요청 본문 (테스트용으로 분리) ─────────────────────────
     def build_payload(self, messages: Sequence[dict[str, str]], *,
                       temperature: float | None = None,
                       max_tokens: int | None = None,
                       model: str | None = None) -> dict[str, Any]:
-        return {
-            "model": model or self.model,
+        chosen = model or self.model
+        payload: dict[str, Any] = {
+            "model": chosen,
             "messages": [{"role": m["role"], "content": m["content"]} for m in messages],
             "temperature": self.temperature if temperature is None else temperature,
             "top_p": 0.95,
             "max_tokens": self.max_tokens if max_tokens is None else max_tokens,
             "stream": False,
         }
+        payload.update(payload_extras(chosen))
+        return payload
 
     @property
     def url(self) -> str:
@@ -129,12 +159,13 @@ class NvidiaChat:
                 text = await self._request(model, messages, temperature=temperature,
                                            max_tokens=max_tokens)
             except NvidiaError as exc:
-                if not model_unavailable(exc):
-                    raise
-                last_error = exc
-                log.warning("NIM 모델 사용 불가(%s) → 다음 모델로 넘어갑니다: %s",
-                            model, str(exc)[:120])
-                continue
+                if model_unavailable(exc) or empty_output(exc):
+                    last_error = exc
+                    self._bad_models.add(model)
+                    log.warning("NIM 모델 건너뜀(%s) → 다음 모델: %s",
+                                model, str(exc)[:120])
+                    continue
+                raise
             if model != self.model:
                 log.info("NIM 모델을 %s 로 교체했습니다.", model)
                 self.model = model

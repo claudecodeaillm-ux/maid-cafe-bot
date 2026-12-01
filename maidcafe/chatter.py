@@ -410,7 +410,7 @@ class ChatterRoom:
                 try:
                     raw = await ai.complete(
                         chatter_messages(persona, topic, transcript, history),
-                        temperature=0.75, max_tokens=120)
+                        temperature=0.75, max_tokens=200)
                     out = clean_reply(raw, persona, limit=160)
                     if len(out) >= 2 and out not in {t.text for t in transcript}:
                         return out
