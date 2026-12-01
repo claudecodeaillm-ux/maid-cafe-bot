@@ -501,6 +501,21 @@ class ChatterRoom:
             return
         self._stopping = False
         self._task = asyncio.create_task(self._run(), name="maidcafe-chatter")
+        self._task.add_done_callback(self._on_task_done)
+
+    def _on_task_done(self, task: asyncio.Task) -> None:
+        """루프가 끝나면 이유를 남긴다 (멈춤 원인 추적용)."""
+        if task.cancelled():
+            log.warning("수다방 루프 취소됨")
+            return
+        exc = task.exception()
+        if exc is not None:
+            log.warning("수다방 루프 종료 — 원인: %r", exc)
+        else:
+            log.warning("수다방 루프 종료 (정상 반환)")
+
+    def alive(self) -> bool:
+        return self._task is not None and not self._task.done()
 
     async def _run(self) -> None:
         try:

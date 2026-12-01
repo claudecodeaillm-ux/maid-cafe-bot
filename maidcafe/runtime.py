@@ -85,6 +85,8 @@ class MaidClient(commands.Bot):
         if self.is_head:
             await self.maybe_auto_setup()
             await self.start_chatter()
+            if not self.chatter_watchdog.is_running():
+                self.chatter_watchdog.start()
 
     async def sync_app_commands(self) -> None:
         if not self.is_head:
@@ -138,6 +140,17 @@ class MaidClient(commands.Bot):
                 log.info("자동 세팅 완료: %s", guild.name)
             except Exception:
                 log.exception("자동 세팅 실패: %s", getattr(guild, "name", guild.id))
+
+    @tasks.loop(minutes=1)
+    async def chatter_watchdog(self) -> None:
+        """수다방 루프가 멈춰 있으면 다시 켠다 (1분마다 점검)."""
+        try:
+            room = self.cafe.ensure_chatter()
+            if not room.alive():
+                log.warning("수다방 루프가 멈춰 있어 다시 시작합니다")
+                await room.start(client=self)
+        except Exception:
+            log.exception("수다방 감시 중 오류")
 
     async def start_chatter(self) -> None:
         """메이드 전용 수다방 — 켜지자마자 첫 대화를 올리고 이후 주기적으로 반복."""
