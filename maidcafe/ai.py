@@ -16,16 +16,17 @@ from typing import Any, Sequence
 log = logging.getLogger("maidcafe.ai")
 
 # 2026-12-01 기준 hostded 카탈로그(GET /v1/models)에서 확인한 챗 모델들
-DEFAULT_MODEL = "z-ai/glm-5.3-flash"
+DEFAULT_MODEL = "nvidia/nemotron-3.5-lightning-30b-a3b"
 FALLBACK_MODELS: tuple[str, ...] = (
-    "z-ai/glm-5.3-flash",                 # 320B MoE / 18B active — 빠름
-    "mistralai/mistral-large-4-1t-a52b",   # 1T MoE / 52B active
+    "nvidia/nemotron-3.5-lightning-30b-a3b",   # 30B A3B — 실서버에서 응답 확인됨 (가장 빠름)
+    "nvidia/nemotron-3.5-bolt-e4b",
+    "z-ai/glm-5.3-flash",
+    "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
+    "minimaxai/minimax-m3.1-flash",
+    "mistralai/mistral-large-4-1t-a52b",
     "moonshotai/kimi-k3.1-pro",
     "nvidia/nemotron-3-ultra-550b-a55b",
-    "nvidia/nemotron-3.5-lightning-30b-a3b",   # 실서버에서 동작 확인된 빠른 모델
-    "nvidia/nemotron-3.5-bolt-e4b",
     "google/gemma-3-4b-it",
-    "minimaxai/minimax-m3.1-flash",
 )
 DEFAULT_BASE = "https://integrate.api.nvidia.com/v1"
 
@@ -70,7 +71,7 @@ class NvidiaChat:
     api_key: str
     model: str = DEFAULT_MODEL
     base_url: str = DEFAULT_BASE
-    timeout: float = 20.0
+    timeout: float = 15.0
     max_tokens: int = 180
     temperature: float = 0.9
     max_concurrency: int = 3
@@ -81,6 +82,7 @@ class NvidiaChat:
         self._session = None
         self._sem = asyncio.Semaphore(max(1, self.max_concurrency))
         self._bad_models: set[str] = set()
+        self._timeouts: dict[str, int] = {}
 
     # ── 설정 ────────────────────────────────────────────────
     def candidates(self) -> list[str]:
@@ -168,7 +170,10 @@ class NvidiaChat:
                     continue
                 if reason == "timeout":
                     last_error = exc
-                    log.warning("NIM 모델 응답 지연(%s) → 더 빠른 모델로 넘어갑니다", model)
+                    self._timeouts[model] = self._timeouts.get(model, 0) + 1
+                    if self._timeouts[model] >= 2:
+                        self._bad_models.add(model)
+                    log.warning("NIM 모델 응답 지연(%s) → 다음 모델로 넘어갑니다", model)
                     continue
                 raise
             if model != self.model:
