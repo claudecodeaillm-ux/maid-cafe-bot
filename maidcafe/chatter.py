@@ -255,6 +255,19 @@ FORMAL_MARKERS: tuple[str, ...] = ("께서", "하셨", "습니다", "입니다",
 # 수다방에는 손님이 없습니다 — 메이드끼리만 이야기하므로 손님 호칭이 나오면 탈락
 GUEST_MARKERS: tuple[str, ...] = ("주인님", "고객님", "손님아")
 
+# 전할 내용이 긍정 대답인데 "아니"로 뒤집혀 나오는 경우 (2026-12-01 22:54 사고)
+POSITIVE_OPENERS: tuple[str, ...] = ("응", "네", "그래", "그럼요", "좋아", "당연", "맞아")
+NEGATIVE_OPENERS: tuple[str, ...] = ("아니", "안 ", "못 ", "싫")
+
+
+def flipped_answer(hint: str, text: str) -> bool:
+    """'응'으로 시작하는 대본을 '아니'로 바꿔 말한 대사인지."""
+    h = (hint or "").strip()
+    t = (text or "").strip()
+    if not h or not t or not h.startswith(POSITIVE_OPENERS):
+        return False
+    return t.startswith(NEGATIVE_OPENERS)
+
 # 전할 내용과 무관한지 볼 때 뜻이 없는 낱말 (조사·대명사·군더더기)
 _STOPWORDS: frozenset[str] = frozenset((
     "그럼", "그러면", "그건", "이건", "저건", "그게", "이게", "저게",
@@ -343,6 +356,8 @@ def style_problem(persona: Persona, text: str, hint: str = "",
         return "말투 예시 복사"
     if hint and off_topic(t, hint, previous):
         return "전할 내용과 무관"
+    if hint and flipped_answer(hint, t):
+        return "전할 내용과 반대 응답"
     return None
 
 
@@ -404,6 +419,7 @@ def chatter_messages(persona: Persona, topic: Topic,
         "- 이 방에는 손님이 없습니다. 손님을 부르는 호칭은 쓰지 말고 메이드끼리만 이야기하세요.\n"
         "- 시킨 일이 아닌 새 물건·새 걱정·새 사건을 덧붙이지 마세요. "
         "앞머리에 다른 이야기를 붙이지 말고, 시킨 내용 하나만 말하세요.\n"
+        "- 전할 내용의 뜻을 뒤집지 마세요. '응'으로 시작하는 대답을 '아니'로 바꾸지 않습니다.\n"
         "- 1문장, 70자 이내. 이름표·따옴표·설명 없이 대사만 씁니다.\n"
         "- AI·모델·프롬프트 같은 말은 절대 하지 않고, 카페 밖 설정도 언급하지 않습니다.\n"
         f"- 다른 메이드: {', '.join(p.name for p in ALL if p.key != persona.key)}."
