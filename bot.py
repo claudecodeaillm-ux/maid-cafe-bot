@@ -104,6 +104,9 @@ async def run_all(settings: Settings) -> int:
     log.info("메이드 %d명 시작: %s", len(runtimes),
              ", ".join(p.name for p in (rt.persona for rt in runtimes)))
     log.info("AI 대사: %s", "NVIDIA NIM" if settings.has_ai else "로컬 대사 엔진 (무료·키 불필요)")
+    if settings.chatter_enabled:
+        log.info("메이드 수다방: 켜짐 · 약 %d분마다 한 세션 (3~4마디)",
+                 max(1, int(settings.chatter_interval // 60)))
 
     try:
         health_server = None
@@ -135,6 +138,11 @@ async def run_all(settings: Settings) -> int:
         for rt in runtimes:
             try:
                 await rt.client.close()
+            except Exception:
+                pass
+        if getattr(cafe, "chatter", None) is not None:
+            try:
+                await cafe.chatter.stop()
             except Exception:
                 pass
         if cafe.engine.ai is not None:
