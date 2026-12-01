@@ -28,6 +28,14 @@ FALLBACK_MODELS: tuple[str, ...] = (
     "nvidia/nemotron-3-ultra-550b-a55b",
     "google/gemma-3-4b-it",
 )
+# 수다방은 대화 품질 위주 — 큰 모델을 먼저 시도하고, 느리면 빠른 모델로 내려온다
+CHATTER_MODELS: tuple[str, ...] = (
+    "z-ai/glm-5.3-flash",
+    "mistralai/mistral-large-4-1t-a52b",
+    "moonshotai/kimi-k3.1-pro",
+    "nvidia/nemotron-3-ultra-550b-a55b",
+    "nvidia/nemotron-3.5-lightning-30b-a3b",
+)
 DEFAULT_BASE = "https://integrate.api.nvidia.com/v1"
 
 # 추론(reasoning) 모델은 "생각"에 토큰을 써서 대사(content)가 비어 나온다.

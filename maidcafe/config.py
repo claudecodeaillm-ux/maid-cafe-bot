@@ -75,6 +75,7 @@ class Settings:
     tokens: list[str]
     nvidia_api_key: str = ""
     nvidia_model: str = "nvidia/nemotron-3.5-lightning-30b-a3b"
+    chatter_model: str = "z-ai/glm-5.3-flash"
     nvidia_base_url: str = "https://integrate.api.nvidia.com/v1"
     db_path: Path = field(default_factory=lambda: ROOT / "data" / "maidcafe.sqlite3")
     hall_channel: str = "카페-홀"
@@ -132,6 +133,7 @@ class Settings:
             tokens=tokens,
             nvidia_api_key=env.get("NVIDIA_API_KEY", "").strip(),
             nvidia_model=(env.get("NVIDIA_MODEL") or "nvidia/nemotron-3.5-lightning-30b-a3b").strip(),
+            chatter_model=(env.get("CHATTER_MODEL") or "z-ai/glm-5.3-flash").strip(),
             nvidia_base_url=(env.get("NVIDIA_BASE_URL")
                              or "https://integrate.api.nvidia.com/v1").strip().rstrip("/"),
             db_path=Path(db) if db else ROOT / "data" / "maidcafe.sqlite3",

@@ -223,6 +223,26 @@ def reorder_for_answer(remaining: list[tuple[str, str]], text: str) -> list[tupl
     return [first] + remaining
 
 
+# 반말 캐릭터에 존댓말이 섞이면 대본으로 돌린다
+FORMAL_MARKERS: tuple[str, ...] = ("께서", "하셨", "습니다", "입니다", "세요", "시죠")
+
+
+def style_problem(persona: Persona, text: str) -> str | None:
+    """캐릭터 말투에서 벗어난 AI 대사를 걸러내는 검사 (문제가 있으면 이유 문자열)."""
+    t = (text or "").strip()
+    if not t:
+        return "빈 대사"
+    if len(t) > 95:
+        return "너무 긴 대사"
+    if persona.speech == "반말" and any(mark in t for mark in FORMAL_MARKERS):
+        return "반말 캐릭터에 존댓말"
+    if t.count("!!") > 1:
+        return "느낌표 반복"
+    if persona.key == "popo" and t.count("히히") > 1:
+        return "감탄사 반복"
+    return None
+
+
 def chatter_messages(persona: Persona, topic: Topic,
                      transcript: Sequence[Turn] = (),
                      history: Sequence[Turn] = (),
@@ -435,6 +455,7 @@ class ChatterRoom:
                        transcript: Sequence[Turn], history: Sequence[Turn] = (),
                        script_text: str = "", used: set[str] | None = None) -> str:
         ai = getattr(getattr(self.cafe, "engine", None), "ai", None)
+        ai = getattr(self.cafe, "chatter_ai", None) or ai
         if ai is not None:
             for attempt in (1, 2):
                 try:
@@ -442,9 +463,15 @@ class ChatterRoom:
                         chatter_messages(persona, topic, transcript, history, hint=script_text),
                         temperature=0.7, max_tokens=200)
                     out = clean_reply(raw, persona, limit=160)
-                    if len(out) >= 2 and out not in {t.text for t in transcript}:
-                        return out
-                    log.info("수다방 AI 응답 부적합(%s, 시도 %d): %r", persona.name, attempt, out[:40])
+                    if len(out) < 2 or out in {t.text for t in transcript}:
+                        log.info("수다방 AI 응답 부적합(%s, 시도 %d): %r",
+                                 persona.name, attempt, out[:40])
+                    else:
+                        problem = style_problem(persona, out)
+                        if problem is None:
+                            return out
+                        log.info("수다방 AI 말투 검사 탈락(%s): %s — %r",
+                                 persona.name, problem, out[:40])
                 except Exception as exc:       # noqa: BLE001 — 실패 원인을 로그로 남긴다
                     log.warning("수다방 AI 발화 실패(%s, 시도 %d): %s",
                                 persona.name, attempt, exc)

@@ -24,6 +24,7 @@ class Cafe:
     coordinator: Coordinator
     runtimes: dict[str, Any] = field(default_factory=dict)
     chatter: Any = None                       # chatter.ChatterRoom (bot.py에서 채움)
+    chatter_ai: Any = None                    # 수다방 전용 AI (더 큰 모델)
 
     # ── 메이드 ──────────────────────────────────────────────
     @property
