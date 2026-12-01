@@ -170,6 +170,26 @@ def topic_for(rng: random.Random, recent: Iterable[str] = ()) -> Topic:
     return rng.choice(fresh or list(TOPICS))
 
 
+def topics_in_text(text: str, window: int = 8) -> list[str]:
+    """이미 올라온 대화에 나온 주제 (방 기록으로 최근 주제를 되살릴 때).
+
+    프로세스가 재시작되면 `_recent_topics` 가 비어서 같은 주제를 곧바로 다시
+    꺼내는 일이 있었습니다(2026-12-01 22:17 music → 22:44 music 반복 사고).
+    방 기록을 보고 최근에 쓴 주제는 건너뛰게 합니다.
+    """
+    body = _normalize(text)
+    if not body:
+        return []
+    found: list[str] = []
+    for topic in TOPICS:
+        for _key, line in topic.script:
+            src = _normalize(line)
+            if any(src[i:i + window] in body for i in range(max(0, len(src) - window + 1))):
+                found.append(topic.key)
+                break
+    return found
+
+
 def available(maids: Sequence[Persona] = ALL) -> list[str]:
     return [p.key for p in maids]
 
@@ -501,7 +521,7 @@ class ChatterRoom:
             self._perms_ready.add(gid)
 
     # ── 방의 최근 대화 읽기 ─────────────────────────────────
-    async def channel_history(self, channel, limit: int = 8) -> list[Turn]:
+    async def channel_history(self, channel, limit: int = 12) -> list[Turn]:
         """이 방에서 이미 오간 메이드 대화 (AI 프롬프트·이어가기용)."""
         out: list[Turn] = []
         history = getattr(channel, "history", None)
@@ -543,12 +563,15 @@ class ChatterRoom:
         await self.ensure_permissions(guild, channel)
 
         maids = self.online_maids()
-        topic = topic_for(self.rng, self._recent_topics)
+        history = await self.channel_history(channel, limit=12)
+        # 방에 남은 대화도 '최근에 쓴 주제'로 본다 (재시작 직후 같은 주제 반복 방지)
+        recent = list(self._recent_topics) + topics_in_text(" ".join(t.text for t in history))
+        topic = topic_for(self.rng, recent)
         count = turns or self.rng.randint(*self.turns)
         plan = script_lines(topic, maids, count)
-        log.info("수다방 세션 시작: 주제=%s · 출연=%s · %d마디",
-                 topic.key, ", ".join(BY_KEY[k].name for k, _t in plan), len(plan))
-        history = await self.channel_history(channel)
+        log.info("수다방 세션 시작: 주제=%s · 출연=%s · %d마디 · 피한 주제=%s",
+                 topic.key, ", ".join(BY_KEY[k].name for k, _t in plan), len(plan),
+                 ",".join(dict.fromkeys(recent)) or "없음")
 
         transcript: list[Turn] = []
         used: set[str] = set()
