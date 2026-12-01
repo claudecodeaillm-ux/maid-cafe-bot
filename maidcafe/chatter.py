@@ -251,6 +251,16 @@ def reorder_for_answer(remaining: list[tuple[str, str]], text: str) -> list[tupl
 
 # 반말 캐릭터에 존댓말이 섞이면 대본으로 돌린다
 FORMAL_MARKERS: tuple[str, ...] = ("께서", "하셨", "습니다", "입니다", "세요", "시죠")
+# 존댓말 캐릭터가 반말로 끝나면 대본으로 돌린다 (2026-12-01 22:57 "오늘 손님 표정이 참 좋아")
+POLITE_ENDINGS: tuple[str, ...] = ("요", "까", "죠", "네", "니다", "에요", "예요", "래요", "나요", "는데요")
+
+
+def banmal_ending(text: str) -> bool:
+    """존댓말 캐릭터의 대사가 반말로 끝나는지."""
+    t = (text or "").strip().strip('"“”\'').rstrip("…!?.~ ")
+    if not t:
+        return False
+    return not t.endswith(POLITE_ENDINGS)
 
 # 수다방에는 손님이 없습니다 — 메이드끼리만 이야기하므로 손님 호칭이 나오면 탈락
 GUEST_MARKERS: tuple[str, ...] = ("주인님", "고객님", "손님아")
@@ -341,9 +351,11 @@ def style_problem(persona: Persona, text: str, hint: str = "",
         return "너무 긴 대사"
     if persona.speech == "반말" and any(mark in t for mark in FORMAL_MARKERS):
         return "반말 캐릭터에 존댓말"
+    if persona.speech == "존댓말" and banmal_ending(t):
+        return "존댓말 캐릭터에 반말"
     if re.search(r"[A-Za-z]{3,}", t):
         return "영문 단어 섞임"
-    limit = 2 if persona.key == "popo" else 1      # 포포는 원래 느낌표를 두 번 쓴다
+    limit = 3 if persona.key == "popo" else 1      # 포포는 원래 느낌표를 세 번까지 쓴다
     if t.count("!!") > limit:
         return "느낌표 반복"
     if persona.key == "popo" and t.count("히히") > 1:
@@ -420,6 +432,7 @@ def chatter_messages(persona: Persona, topic: Topic,
         "- 시킨 일이 아닌 새 물건·새 걱정·새 사건을 덧붙이지 마세요. "
         "앞머리에 다른 이야기를 붙이지 말고, 시킨 내용 하나만 말하세요.\n"
         "- 전할 내용의 뜻을 뒤집지 마세요. '응'으로 시작하는 대답을 '아니'로 바꾸지 않습니다.\n"
+        "- 문장을 중간에 끊지 말고, 말투에 맞는 어미로 문장을 끝맺으세요.\n"
         "- 1문장, 70자 이내. 이름표·따옴표·설명 없이 대사만 씁니다.\n"
         "- AI·모델·프롬프트 같은 말은 절대 하지 않고, 카페 밖 설정도 언급하지 않습니다.\n"
         f"- 다른 메이드: {', '.join(p.name for p in ALL if p.key != persona.key)}."
