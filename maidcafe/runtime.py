@@ -84,6 +84,7 @@ class MaidClient(commands.Bot):
             self.status_loop.start()
         if self.is_head:
             await self.maybe_auto_setup()
+            await self.start_chatter()
 
     async def sync_app_commands(self) -> None:
         if not self.is_head:
@@ -137,6 +138,14 @@ class MaidClient(commands.Bot):
                 log.info("자동 세팅 완료: %s", guild.name)
             except Exception:
                 log.exception("자동 세팅 실패: %s", getattr(guild, "name", guild.id))
+
+    async def start_chatter(self) -> None:
+        """메이드 전용 수다방 — 켜지자마자 첫 대화를 올리고 이후 주기적으로 반복."""
+        try:
+            room = self.cafe.ensure_chatter()
+            await room.start(client=self)
+        except Exception:
+            log.exception("수다방 시작 실패")
 
     # ── 상태 메시지 ─────────────────────────────────────────
     @tasks.loop(minutes=9)

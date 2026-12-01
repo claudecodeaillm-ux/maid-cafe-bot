@@ -1,6 +1,7 @@
 """슬래시 명령 — 대표 메이드(첫 번째 봇)가 등록합니다."""
 from __future__ import annotations
 
+import asyncio
 import logging
 
 import discord
@@ -177,8 +178,25 @@ def register(tree: app_commands.CommandTree, cafe: Cafe) -> None:
         if summary["existing"]:
             lines.append("이미 있던 것: " + ", ".join(summary["existing"]))
         lines.append(f"메이드 소개 카드 {summary['cards']}장 · 역할 {len(summary['roles'])}개")
+        chatter = summary.get("chatter") or {}
+        if chatter.get("locked"):
+            lines.append(f"🔒 `{chatter.get('channel', '메이드-수다방')}` — 손님은 읽기만, "
+                         f"메이드 {chatter.get('maids', 0)}명만 말하기")
+        elif chatter:
+            lines.append("⚠️ 수다방 권한을 확인해 주세요: " + str(chatter.get("error") or chatter))
+        if summary.get("duplicates"):
+            lines.append("⚠️ 이름이 겹치는 채널: "
+                         + " / ".join(", ".join(g) for g in summary["duplicates"]))
         lines.append("")
         lines.append("이제 `#카페-홀`에서 메이드 이름을 불러 보세요. `/메뉴` 로 주문도 할 수 있어요.")
         if summary["errors"]:
             lines.append("\n⚠️ " + " / ".join(summary["errors"]))
         await interaction.followup.send("\n".join(lines))
+
+        # 세팅 직후 수다방에서 바로 메이드들이 대화를 시작한다
+        try:
+            room = cafe.ensure_chatter()
+            await room.start(client=getattr(cafe.head(), "client", None))
+            asyncio.create_task(room.post_session(guild=interaction.guild))
+        except Exception:
+            log.exception("수다방 대화 시작 실패")

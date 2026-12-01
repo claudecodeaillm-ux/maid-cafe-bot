@@ -80,6 +80,7 @@ class Settings:
     hall_channel: str = "카페-홀"
     lobby_channel: str = "입구-로비"
     order_channel: str = "주문-카운터"
+    chatter_channel: str = "메이드-수다방"
     guestbook_channel: str = "메이드-방명록"
     profile_channel: str = "메이드-소개"
     auto_setup: bool = False
@@ -88,6 +89,8 @@ class Settings:
     chat_cooldown: float = 2.5
     chime_chance: float = 0.22
     ai_enabled: bool = True
+    chatter_enabled: bool = True
+    chatter_interval: float = 420.0        # 수다방 대화 주기(초) — 기본 7분
 
     # ── 편의 ────────────────────────────────────────────────
     @property
@@ -135,6 +138,7 @@ class Settings:
             hall_channel=(env.get("HALL_CHANNEL") or "카페-홀").strip(),
             lobby_channel=(env.get("LOBBY_CHANNEL") or "입구-로비").strip(),
             order_channel=(env.get("ORDER_CHANNEL") or "주문-카운터").strip(),
+            chatter_channel=(env.get("CHATTER_CHANNEL") or "메이드-수다방").strip(),
             guestbook_channel=(env.get("GUESTBOOK_CHANNEL") or "메이드-방명록").strip(),
             profile_channel=(env.get("PROFILE_CHANNEL") or "메이드-소개").strip(),
             auto_setup=_as_bool(env.get("AUTO_SETUP"), False),
@@ -143,6 +147,8 @@ class Settings:
             chat_cooldown=_as_float(env.get("CHAT_COOLDOWN"), 2.5),
             chime_chance=min(0.6, max(0.0, _as_float(env.get("CHIME_CHANCE"), 0.22))),
             ai_enabled=_as_bool(env.get("AI_ENABLED"), True),
+            chatter_enabled=_as_bool(env.get("CHATTER_ENABLED"), True),
+            chatter_interval=max(60.0, _as_float(env.get("CHATTER_INTERVAL_MIN"), 7.0) * 60.0),
         )
 
 

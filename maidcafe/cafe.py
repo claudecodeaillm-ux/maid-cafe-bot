@@ -23,6 +23,7 @@ class Cafe:
     engine: engine_mod.ReplyEngine
     coordinator: Coordinator
     runtimes: dict[str, Any] = field(default_factory=dict)
+    chatter: Any = None                       # chatter.ChatterRoom (bot.py에서 채움)
 
     # ── 메이드 ──────────────────────────────────────────────
     @property
@@ -97,6 +98,14 @@ class Cafe:
 
     def channel_id(self, guild_id: int, kind: str) -> int | None:
         return self.store.config_get_int(guild_id, f"{kind}_channel")
+
+    def ensure_chatter(self):
+        """수다방 운영 객체를 돌려준다 (없으면 만든다)."""
+        if self.chatter is None:
+            from .chatter import ChatterRoom
+            self.chatter = ChatterRoom(
+                self, interval=getattr(self.settings, "chatter_interval", 420.0))
+        return self.chatter
 
     # ── 주문 ────────────────────────────────────────────────
     def order_maid(self, profile: dict, item: menu.MenuItem,

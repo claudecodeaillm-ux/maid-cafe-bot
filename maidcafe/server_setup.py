@@ -2,6 +2,11 @@
 
 `/카페세팅`(관리자) 또는 `python setup_server.py` 로 실행합니다.
 여러 번 실행해도 안전합니다(없는 것만 만듦).
+
+채널을 찾을 때는 ① DB에 저장된 채널 ID → ② 이름 그대로 → ③ 공백/쉼표 정규화
+→ ④ 이모지를 지운 슬러그 순으로 확인합니다. 재배포·재기동 때 디스코드가
+채널 이름을 `🎀-입구-—-어서-오세요-주인님` 처럼 바꿔 저장해도 기존 채널을
+찾아내 중복 생성하지 않습니다.
 """
 from __future__ import annotations
 
@@ -12,6 +17,7 @@ import discord
 
 from . import menu, render
 from .cafe import Cafe
+from .chatter import CHATTER_CHANNEL_NAME
 from .personas import ALL
 
 log = logging.getLogger("maidcafe.setup")
@@ -29,6 +35,7 @@ RANK_ROLES = {
     "카페 VIP": "👑 VIP",
     "메이드들의 전설": "🌟 전설",
 }
+GUEST_ROLE_NAMES = ("🎀 손님", "☕ 단골", "👑 VIP", "🌟 전설")
 
 CHANNELS = (
     ("lobby", "🎀 입구 — 어서 오세요, 주인님",
@@ -37,6 +44,8 @@ CHANNELS = (
      "메이드에게 말을 걸어 보세요. 이름을 부르면 그 메이드가 대답해요."),
     ("order", "🧾 주문 카운터",
      "/메뉴 또는 /주문 으로 주문하면 담당 메이드가 직접 받아 드려요."),
+    ("chatter", CHATTER_CHANNEL_NAME,
+     "메이드들만 말하는 수다방이에요. 손님은 읽기만 할 수 있어요."),
     ("guestbook", "📖 메이드 방명록",
      "오늘의 메이드에게 한마디. /방명록 으로 남길 수 있어요."),
     ("profile", "🖼️ 메이드 소개",
@@ -52,25 +61,90 @@ async def _ensure_role(guild: discord.Guild, name: str, color: int) -> discord.R
         name=name, color=discord.Color(color), reason="메이드 카페 자동 세팅")
 
 
+# ── 채널 이름 매칭 ───────────────────────────────────────────
 def _normalize_channel_name(name: str) -> str:
-    return re.sub(r"[\s,]+", "-", name.strip()).lower()
+    return re.sub(r"[\s,]+", "-", (name or "").strip()).lower()
 
 
-def _find_text_channel(guild: discord.Guild, name: str) -> discord.TextChannel | None:
+def channel_slug(name: str) -> str:
+    """이모지·기호를 지운 비교용 이름 — `🎀 입구 — 어서 오세요` == `🎀-입구-—-어서-오세요`."""
+    return re.sub(r"[^0-9a-z가-힣]+", "-", (name or "").lower()).strip("-")
+
+
+def _pick_channel(channels, name: str, stored_id: int | None = None):
+    """기존 채널 찾기 — (채널, 어떻게 찾았는지) 반환. 없으면 (None, "")."""
+    pool = [c for c in (channels or ()) if c is not None]
+    if stored_id:
+        for ch in pool:
+            if getattr(ch, "id", None) == stored_id:
+                return ch, "id"
+
+    def oldest(items):
+        return sorted(items, key=lambda c: getattr(c, "id", 0) or 0)[0]
+
+    exact = [c for c in pool if getattr(c, "name", "") == name]
+    if exact:
+        return oldest(exact), "name"
     target = _normalize_channel_name(name)
-    for ch in guild.text_channels:
-        if ch.name == name or _normalize_channel_name(ch.name) == target:
-            return ch
+    near = [c for c in pool if _normalize_channel_name(getattr(c, "name", "")) == target]
+    if near:
+        return oldest(near), "normalized"
+    slug = channel_slug(name)
+    if slug:
+        near = [c for c in pool if channel_slug(getattr(c, "name", "")) == slug]
+        if near:
+            return oldest(near), "slug"
+    return None, ""
+
+
+def _find_text_channel(guild: discord.Guild, name: str,
+                       stored_id: int | None = None) -> discord.TextChannel | None:
+    channel, _ = _pick_channel(getattr(guild, "text_channels", ()), name, stored_id)
+    return channel
+
+
+def _as_text_channel(guild: discord.Guild, channel_id: int | None):
+    """ID → 글을 쓸 수 있는 텍스트 채널 (없으면 None)."""
+    channel = guild.get_channel(channel_id) if channel_id else None
+    if channel is None:
+        return None
+    if isinstance(channel, discord.TextChannel):
+        return channel
+    if all(hasattr(channel, attr) for attr in ("edit", "overwrites_for", "send")):
+        return channel
     return None
 
 
+def find_duplicate_channels(guild: discord.Guild) -> list[list[str]]:
+    """같은 슬러그로 두 번 이상 생긴 채널 묶음 (재배포 사고 흔적 확인용)."""
+    dupes: list[list[str]] = []
+    for _key, name, _topic in CHANNELS:
+        slug = channel_slug(name)
+        if not slug:
+            continue
+        same = [c.name for c in guild.text_channels if channel_slug(c.name) == slug]
+        if len(same) > 1:
+            dupes.append(same)
+    return dupes
+
+
 async def _ensure_channel(guild: discord.Guild, category: discord.CategoryChannel,
-                          name: str, topic: str) -> discord.TextChannel:
-    ch = _find_text_channel(guild, name)
+                          name: str, topic: str, *,
+                          cafe: Cafe | None = None,
+                          key: str | None = None) -> discord.TextChannel:
+    stored = None
+    if cafe is not None and key:
+        stored = cafe.store.config_get_int(guild.id, f"{key}_channel")
+    ch = _find_text_channel(guild, name, stored)
     if ch is not None:
-        if ch.category_id != category.id:
+        if getattr(ch, "category_id", None) != category.id:
             try:
                 await ch.edit(category=category, reason="메이드 카페 자동 세팅")
+            except discord.HTTPException:
+                pass
+        if topic and not getattr(ch, "topic", None):
+            try:
+                await ch.edit(topic=topic, reason="메이드 카페 자동 세팅")
             except discord.HTTPException:
                 pass
         return ch
@@ -78,11 +152,102 @@ async def _ensure_channel(guild: discord.Guild, category: discord.CategoryChanne
         name=name, category=category, topic=topic, reason="메이드 카페 자동 세팅")
 
 
+# ── 메이드 전용 수다방 권한 ──────────────────────────────────
+def chatter_overwrites(*, everyone=None, guest_roles=(), maid_members=()):
+    """수다방 덮어쓰기 — 손님(@everyone·등급 역할)은 보기·읽기만, 메이드 봇만 쓰기.
+
+    돌려주는 dict 는 `{대상: discord.PermissionOverwrite}` 이며 그대로
+    `channel.edit(overwrites=...)` 에 넘길 수 있습니다.
+    """
+    guest = discord.PermissionOverwrite(
+        view_channel=True,
+        read_message_history=True,
+        send_messages=False,
+        send_messages_in_threads=False,
+        create_public_threads=False,
+        create_private_threads=False,
+        add_reactions=False,
+        attach_files=False,
+        embed_links=False,
+        mention_everyone=False,
+        use_application_commands=False,
+    )
+    maid = discord.PermissionOverwrite(
+        view_channel=True,
+        read_message_history=True,
+        send_messages=True,
+        send_messages_in_threads=True,
+        create_public_threads=False,
+        create_private_threads=False,
+        add_reactions=True,
+        attach_files=True,
+        embed_links=True,
+        manage_messages=True,
+        use_application_commands=True,
+    )
+    out: dict = {}
+    if everyone is not None:
+        out[everyone] = guest
+    for role in guest_roles or ():
+        if role is not None:
+            out[role] = guest
+    for member in maid_members or ():
+        if member is not None:
+            out[member] = maid
+    return out
+
+
+def maid_members(guild: discord.Guild, cafe: Cafe | None) -> list:
+    """서버 안의 메이드 봇 멤버 4명 (런타임 user id 우선, 없으면 닉네임으로)."""
+    found: list = []
+    for persona in ALL:
+        runtime = getattr(cafe, "runtimes", {}).get(persona.key) if cafe is not None else None
+        uid = getattr(runtime, "user_id", None)
+        member = guild.get_member(int(uid)) if uid else None
+        if member is None:
+            member = discord.utils.find(
+                lambda m: (getattr(m, "bot", False)
+                           and persona.name in ((getattr(m, "nick", None)
+                                                 or getattr(m, "name", "") or ""))),
+                getattr(guild, "members", ()) or ())
+        if member is not None and member not in found:
+            found.append(member)
+    return found
+
+
+async def apply_chatter_permissions(cafe: Cafe, guild: discord.Guild,
+                                    channel: discord.TextChannel) -> dict:
+    """수다방을 '손님 읽기 전용 / 메이드 전용 쓰기'로 맞춘다. 결과 요약 반환."""
+    maids = maid_members(guild, cafe)
+    guests = [r for r in getattr(guild, "roles", ()) if r.name in GUEST_ROLE_NAMES]
+    overwrites = chatter_overwrites(
+        everyone=getattr(guild, "default_role", None),
+        guest_roles=guests,
+        maid_members=maids,
+    )
+    merged = dict(getattr(channel, "overwrites", {}) or {})
+    merged.update(overwrites)
+    await channel.edit(overwrites=merged, reason="메이드 전용 수다방 권한")
+    everyone_view = channel.overwrites_for(guild.default_role) \
+        if getattr(guild, "default_role", None) is not None else None
+    info = {
+        "channel": channel.name,
+        "channel_id": channel.id,
+        "maids": len(maids),
+        "guest_roles": len(guests),
+        "everyone_can_send": bool(getattr(everyone_view, "send_messages", None)),
+        "locked": getattr(everyone_view, "send_messages", None) is False,
+    }
+    log.info("수다방 권한 적용: %s (메이드 %d명 · 손님 역할 %d개 · 잠김=%s)",
+             channel.name, info["maids"], info["guest_roles"], info["locked"])
+    return info
+
+
 async def setup_guild(cafe: Cafe, guild: discord.Guild, *,
                       post_cards: bool = True) -> dict:
     """카테고리·채널·역할 생성 + 소개 카드 게시. 결과 요약 dict 반환."""
     summary: dict = {"guild": guild.name, "created": [], "existing": [], "roles": [],
-                     "cards": 0, "errors": []}
+                     "cards": 0, "errors": [], "chatter": None, "duplicates": []}
 
     if not guild.me.guild_permissions.manage_channels:
         raise PermissionError("채널 관리 권한이 없습니다. 봇 역할에 '채널 관리'를 켜 주세요.")
@@ -96,18 +261,31 @@ async def setup_guild(cafe: Cafe, guild: discord.Guild, *,
 
     ids: dict[str, int] = {}
     for key, name, topic in CHANNELS:
-        existed = _find_text_channel(guild, name) is not None
-        ch = await _ensure_channel(guild, category, name, topic)
+        existed = _find_text_channel(
+            guild, name, cafe.store.config_get_int(guild.id, f"{key}_channel")) is not None
+        ch = await _ensure_channel(guild, category, name, topic, cafe=cafe, key=key)
         ids[key] = ch.id
         (summary["existing"] if existed else summary["created"]).append(name)
+        cafe.store.config_set(guild.id, f"{key}_channel", ch.id)
 
     cafe.store.config_set(guild.id, "category", category.id)
     cafe.store.config_set(guild.id, "hall_channel", ids["hall"])
     cafe.store.config_set(guild.id, "lobby_channel", ids["lobby"])
     cafe.store.config_set(guild.id, "order_channel", ids["order"])
+    cafe.store.config_set(guild.id, "chatter_channel", ids["chatter"])
     cafe.store.config_set(guild.id, "guestbook_channel", ids["guestbook"])
     cafe.store.config_set(guild.id, "profile_channel", ids["profile"])
     cafe.store.config_set(guild.id, "setup_done", "1")
+    summary["duplicates"] = find_duplicate_channels(guild)
+
+    # 메이드 전용 수다방 — 손님은 읽기만, 메이드 봇만 말하기
+    chatter_channel = _as_text_channel(guild, ids["chatter"])
+    if chatter_channel is not None:
+        try:
+            summary["chatter"] = await apply_chatter_permissions(cafe, guild, chatter_channel)
+        except discord.HTTPException as exc:
+            summary["errors"].append(f"수다방 권한: {exc}")
+            summary["chatter"] = {"locked": False, "error": str(exc)}
 
     # 역할
     if guild.me.guild_permissions.manage_roles:
