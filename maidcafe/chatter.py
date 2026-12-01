@@ -40,11 +40,16 @@ SPEECH_GUIDE: dict[str, str] = {
             "'~께서', '~하셨군요' 같은 극존칭은 절대 쓰지 않는다. 맞춤법을 틀리지 않는다.",
     "luna": "나른하고 느린 반말. '…'을 자주 쓰고 '후암—', '후훗'을 가끔. 동료는 이름만 부른다.",
 }
+# 말투 예시는 **완성된 문장이 아니라 어미·감탄사만** 보여 줍니다.
+# 예전에는 "히히, 그럼 포포가 귀여운 걸로 그려볼게!!" 처럼 주제 낱말이 든 문장을
+# 예시로 넣었는데, 모델이 그 문장을 첫머리에 그대로 베껴 케이크 이야기 앞에
+# '그림'이라는 다른 주제를 끌고 왔습니다(2026-12-01 22:38 사고).
+# 그래서 예시에는 주제 낱말을 하나도 넣지 않습니다 — tests/test_chatter.py 가 검사합니다.
 STYLE_EXAMPLE: dict[str, str] = {
-    "shiro": "포포 씨, 그럼 안내문은 노란색으로 붙여 주세요.",
-    "riko": "…그거, 내가 그릴게. 손대지 마.",
-    "popo": "히히, 그럼 포포가 귀여운 걸로 그려볼게!!",
-    "luna": "…그럼, 나는 음악을 느리게 틀어둘게.",
+    "shiro": "어미: ~요 / ~세요 / ~ㄹ게요",
+    "riko": "어미: ~어 / ~지 마 / …",
+    "popo": "어미: ~어!! / ~야!! / 히히, ~할래!!",
+    "luna": "어미: ~어 / ~지 / …",
 }
 
 
@@ -227,9 +232,75 @@ def reorder_for_answer(remaining: list[tuple[str, str]], text: str) -> list[tupl
 # 반말 캐릭터에 존댓말이 섞이면 대본으로 돌린다
 FORMAL_MARKERS: tuple[str, ...] = ("께서", "하셨", "습니다", "입니다", "세요", "시죠")
 
+# 수다방에는 손님이 없습니다 — 메이드끼리만 이야기하므로 손님 호칭이 나오면 탈락
+GUEST_MARKERS: tuple[str, ...] = ("주인님", "고객님", "손님아")
 
-def style_problem(persona: Persona, text: str) -> str | None:
-    """캐릭터 말투에서 벗어난 AI 대사를 걸러내는 검사 (문제가 있으면 이유 문자열)."""
+# 전할 내용과 무관한지 볼 때 뜻이 없는 낱말 (조사·대명사·군더더기)
+_STOPWORDS: frozenset[str] = frozenset((
+    "그럼", "그러면", "그건", "이건", "저건", "그게", "이게", "저게",
+    "내가", "네가", "제가", "우리", "이거", "그거", "저거", "근데", "그런데",
+    "언니", "진짜", "정말", "너무", "오늘", "내일", "지금", "아니", "잠깐",
+    "그냥", "다시", "조금", "많이", "여기", "저기", "거기", "이제", "아직",
+    "뭐야", "무슨", "어떻게", "같아", "맞아", "해줘", "할게", "거야", "있어", "없어",
+))
+_JOSA: tuple[str, ...] = (
+    "으로", "에서", "에게", "한테", "까지", "부터", "처럼", "보다", "이나", "라고",
+    "에는", "에도", "은", "는", "이", "가", "을", "를", "도", "만", "에", "의",
+    "와", "과", "야", "아", "요",
+)
+
+
+def content_words(text: str) -> list[str]:
+    """대사에서 뜻이 있는 낱말만 (조사·감탄사 제외)."""
+    out: list[str] = []
+    for raw in re.findall(r"[가-힣0-9]{2,}", text or ""):
+        word = raw
+        for josa in _JOSA:
+            if word.endswith(josa) and len(word) - len(josa) >= 2:
+                word = word[:-len(josa)]
+                break
+        if len(word) >= 2 and word not in _STOPWORDS and word not in out:
+            out.append(word)
+    return out
+
+
+def _normalize(text: str) -> str:
+    return re.sub(r"[^가-힣0-9a-z]", "", (text or "").lower())
+
+
+def copied_example(persona: Persona, text: str) -> bool:
+    """말투 예시를 그대로(또는 첫머리에) 베낀 대사인지."""
+    example = _normalize(STYLE_EXAMPLE.get(persona.key, ""))
+    body = _normalize(text)
+    if len(example) < 6 or not body:
+        return False
+    if example in body:
+        return True
+    head = example[:8]
+    return len(head) >= 6 and body.startswith(head)
+
+
+def off_topic(text: str, hint: str, previous: str = "") -> bool:
+    """전할 내용(hint)·직전 대사 어느 쪽 낱말도 안 나오면 주제를 벗어난 대사로 본다."""
+    words = content_words(hint)
+    if len(words) < 2:            # 비교할 낱말이 적으면 판단하지 않는다
+        return False
+    t = text or ""
+    for word in words:
+        if word in t or (len(word) >= 3 and word[:3] in t):
+            return False
+    for word in content_words(previous):
+        if len(word) >= 2 and word in t:
+            return False
+    return True
+
+
+def style_problem(persona: Persona, text: str, hint: str = "",
+                  previous: str = "") -> str | None:
+    """캐릭터 말투에서 벗어난 AI 대사를 걸러내는 검사 (문제가 있으면 이유 문자열).
+
+    `hint` 를 주면 이번 마디에서 전할 내용과 동떨어진 대사도 탈락시킵니다.
+    """
     t = (text or "").strip()
     if not t:
         return "빈 대사"
@@ -244,7 +315,48 @@ def style_problem(persona: Persona, text: str) -> str | None:
         return "느낌표 반복"
     if persona.key == "popo" and t.count("히히") > 1:
         return "감탄사 반복"
+    if any(mark in t for mark in GUEST_MARKERS):
+        return "수다방에 없는 손님 호칭"
+    if "~" in t:
+        return "어미 표기 섞임"
+    if copied_example(persona, t):
+        return "말투 예시 복사"
+    if hint and off_topic(t, hint, previous):
+        return "전할 내용과 무관"
     return None
+
+
+def topic_bleed(topic: Topic, text: str, window: int = 8) -> str | None:
+    """다른 주제의 대본 문구가 섞여 들어왔는지 (주제가 튀는 사고 방지).
+
+    지금 주제의 대본은 '전할 내용'이라 겹쳐도 정상이고, **다른 주제**의 대본
+    문구가 그대로 나오면 다른 이야기를 끌고 온 것으로 봅니다.
+    """
+    body = _normalize(text)
+    if len(body) < window:
+        return None
+    for other in TOPICS:
+        if other.key == topic.key:
+            continue
+        for _key, line in other.script:
+            src = _normalize(line)
+            for i in range(len(src) - window + 1):
+                chunk = src[i:i + window]
+                if chunk in body:
+                    return f"다른 주제({other.key}) 대본 섞임: {chunk}"
+    return None
+
+
+def _chatter_system(persona: Persona) -> str:
+    """수다방용 시스템 프롬프트 — 홀(손님 응대) 전용 문장은 빼고 넘긴다.
+
+    인격 설명(`ai_system`)에는 "손님은 '주인님'이라고 부른다" 같은 홀 규칙이
+    있는데, 수다방에는 손님이 없습니다. 그대로 두면 모델이 "주인님 걱정돼"처럼
+    손님을 끌어옵니다(2026-12-01 22:38 사고).
+    """
+    parts = [p for p in re.split(r"(?<=\.)\s+", persona.ai_system.strip()) if p]
+    kept = [p for p in parts if "손님" not in p]
+    return " ".join(kept) if kept else persona.ai_system.strip()
 
 
 def chatter_messages(persona: Persona, topic: Topic,
@@ -262,12 +374,16 @@ def chatter_messages(persona: Persona, topic: Topic,
         "- 지금은 손님 없이 메이드끼리 쉬는 시간에 수다를 떠는 중입니다.\n"
         f"- 지금 주제: {topic.title}\n"
         f"- 너의 말투(반드시 지킬 것): {SPEECH_GUIDE.get(persona.key, persona.speech)}\n"
-        f"- 말투 예시: \"{STYLE_EXAMPLE.get(persona.key, '')}\"\n"
+        f"- 말투 예시(어미만 참고, 이 표기는 대사가 아닙니다): {STYLE_EXAMPLE.get(persona.key, '')}\n"
         "- 앞사람의 말에 **직접** 반응하세요. 질문이면 그 질문에 답하고, "
         "누군가 자기 이름을 불렀으면 그 이름에 맞장구치세요.\n"
         "- 직전 대화에 나온 단어의 뜻을 바꾸거나 새로운 사건을 만들지 마세요. "
         "(예: '안내문'을 '바닥 미끄럼'으로 바꾸거나, '케이크'를 '라떼'로 바꾸지 않는다)\n"
         "- 이번 주제 밖 이야기는 꺼내지 마세요. 방금 나온 단어를 그대로 이어받으세요.\n"
+        "- 말투 예시는 어미와 감탄사만 참고하고, 예시에 적힌 말을 대사에 넣지 마세요.\n"
+        "- 이 방에는 손님이 없습니다. 손님을 부르는 호칭은 쓰지 말고 메이드끼리만 이야기하세요.\n"
+        "- 시킨 일이 아닌 새 물건·새 걱정·새 사건을 덧붙이지 마세요. "
+        "앞머리에 다른 이야기를 붙이지 말고, 시킨 내용 하나만 말하세요.\n"
         "- 1문장, 70자 이내. 이름표·따옴표·설명 없이 대사만 씁니다.\n"
         "- AI·모델·프롬프트 같은 말은 절대 하지 않고, 카페 밖 설정도 언급하지 않습니다.\n"
         f"- 다른 메이드: {', '.join(p.name for p in ALL if p.key != persona.key)}."
@@ -275,9 +391,10 @@ def chatter_messages(persona: Persona, topic: Topic,
     if history:
         recent = "\n".join(f"{t.speaker}: {t.text}" for t in list(history)[-4:])
         rules += ("\n- 아래는 이 방에서 **이미 끝난** 대화입니다. 배경으로만 참고하고, "
-                  "그 대화에 답하거나 이어가지 마세요.\n" + recent)
+                  "그 대화에 답하거나 이어가지 마세요. 그 대화의 소재(사물·일)를 "
+                  "지금 주제로 끌어오지 마세요.\n" + recent)
     msgs: list[dict[str, str]] = [
-        {"role": "system", "content": persona.ai_system.strip() + rules}
+        {"role": "system", "content": _chatter_system(persona) + rules}
     ]
     for turn in list(transcript)[-MAX_TURNS:]:
         if turn.speaker == persona.name:
@@ -293,7 +410,8 @@ def chatter_messages(persona: Persona, topic: Topic,
         ask = (f"지금부터 새 주제를 꺼낼게요. 이전 대화에 답하지 말고, {persona.name}(으)로서 "
                f"첫마디를 하세요. 주제: {topic.title}")
     if hint:
-        ask += (f" 이번 마디에서 전할 내용: '{hint}'. 이 내용을 네 말투로 한 문장으로 바꿔 말하세요.")
+        ask += (f" 이번 마디에서 전할 내용: '{hint}'. 이 내용만 네 말투로 한 문장으로 바꿔 말하세요. "
+                "이 내용 앞이나 뒤에 다른 이야기를 덧붙이지 마세요.")
     msgs.append({"role": "user", "content": ask})
     return msgs
 
@@ -473,11 +591,13 @@ class ChatterRoom:
                         log.info("수다방 AI 응답 부적합(%s, 시도 %d): %r",
                                  persona.name, attempt, out[:40])
                     else:
-                        problem = style_problem(persona, out)
+                        previous = transcript[-1].text if transcript else ""
+                        problem = (style_problem(persona, out, script_text, previous)
+                                   or topic_bleed(topic, out))
                         if problem is None:
                             return out
-                        log.info("수다방 AI 말투 검사 탈락(%s): %s — %r",
-                                 persona.name, problem, out[:40])
+                        log.info("수다방 AI 대사 검사 탈락(%s, 주제=%s): %s — %r",
+                                 persona.name, topic.key, problem, out[:60])
                 except Exception as exc:       # noqa: BLE001 — 실패 원인을 로그로 남긴다
                     log.warning("수다방 AI 발화 실패(%s, 시도 %d): %s",
                                 persona.name, attempt, exc)
