@@ -16,7 +16,7 @@ import sys
 from pathlib import Path
 
 from maidcafe import __version__
-from maidcafe.ai import make_ai
+from maidcafe.ai import CHATTER_MODELS, make_ai
 from maidcafe.cafe import Cafe
 from maidcafe.config import Settings
 from maidcafe.coordinator import Coordinator
@@ -43,7 +43,13 @@ def build_cafe(settings: Settings) -> Cafe:
         chat_cooldown=settings.chat_cooldown,
         chime_chance=settings.chime_chance,
     )
-    return Cafe(settings=settings, store=store, engine=engine, coordinator=coordinator)
+    cafe = Cafe(settings=settings, store=store, engine=engine, coordinator=coordinator)
+    if settings.has_ai:
+        # 수다방은 더 큰 모델을 우선 쓰고(느리면 자동으로 빠른 모델로), 홀 응답은 빠른 모델 유지
+        cafe.chatter_ai = make_ai(settings.nvidia_api_key, settings.chatter_model,
+                                  settings.nvidia_base_url, timeout=25.0,
+                                  fallback_models=CHATTER_MODELS)
+    return cafe
 
 
 def setup_logging(verbose: bool = False) -> None:
@@ -145,11 +151,12 @@ async def run_all(settings: Settings) -> int:
                 await cafe.chatter.stop()
             except Exception:
                 pass
-        if cafe.engine.ai is not None:
-            try:
-                await cafe.engine.ai.close()
-            except Exception:
-                pass
+        for ai in (cafe.engine.ai, getattr(cafe, "chatter_ai", None)):
+            if ai is not None:
+                try:
+                    await ai.close()
+                except Exception:
+                    pass
         cafe.store.close()
     return 0
 
