@@ -159,6 +159,25 @@ def register(tree: app_commands.CommandTree, cafe: Cafe) -> None:
     async def help_cmd(interaction: discord.Interaction):
         await interaction.response.send_message(embed=to_embed(render.help_embed()), ephemeral=True)
 
+    # ── /수다 (관리자: 지금 바로 한 세션) ───────────────────
+    @add
+    @app_commands.command(name="수다", description="[관리자] 메이드 전용 수다방에 지금 대화 한 세트를 올립니다")
+    @app_commands.default_permissions(administrator=True)
+    @app_commands.guild_only()
+    async def chatter_now(interaction: discord.Interaction):
+        await interaction.response.defer(thinking=True, ephemeral=True)
+        room = cafe.ensure_chatter()
+        try:
+            await room.start(client=getattr(cafe.head(), "client", None))
+            asyncio.create_task(room.post_session(guild=interaction.guild))
+        except Exception:
+            log.exception("수다 즉시 실행 실패")
+            await interaction.followup.send("⚠️ 수다를 시작하지 못했어요. 로그를 확인해 주세요.",
+                                            ephemeral=True)
+            return
+        await interaction.followup.send(
+            "💬 수다방에 대화 한 세트를 올릴게요. (약 15초 걸려요)", ephemeral=True)
+
     # ── /카페세팅 ───────────────────────────────────────────
     @add
     @app_commands.command(name="카페세팅", description="[관리자] 메이드 카페 채널과 역할을 자동으로 만듭니다")

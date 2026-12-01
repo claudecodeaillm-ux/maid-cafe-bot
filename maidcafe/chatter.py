@@ -428,6 +428,8 @@ class ChatterRoom:
         topic = topic_for(self.rng, self._recent_topics)
         count = turns or self.rng.randint(*self.turns)
         plan = script_lines(topic, maids, count)
+        log.info("수다방 세션 시작: 주제=%s · 출연=%s · %d마디",
+                 topic.key, ", ".join(BY_KEY[k].name for k, _t in plan), len(plan))
         history = await self.channel_history(channel)
 
         transcript: list[Turn] = []
@@ -505,14 +507,21 @@ class ChatterRoom:
             await self.pause(self.startup_delay)
             while not self._stopping:
                 try:
-                    await self.post_session()
+                    await asyncio.wait_for(self.post_session(), timeout=300)
+                except asyncio.TimeoutError:
+                    log.warning("수다방 세션 300초 초과 — 다음 주기로 넘깁니다")
                 except asyncio.CancelledError:
+                    log.info("수다방 루프 취소됨")
                     raise
                 except Exception:                  # noqa: BLE001
                     log.exception("수다방 대화 중 오류")
-                await self.pause(self.next_delay())
+                delay = self.next_delay()
+                log.info("다음 수다까지 %.0f초", delay)
+                await self.pause(delay)
         except asyncio.CancelledError:
             pass
+        finally:
+            log.info("수다방 루프 종료 (stopping=%s)", self._stopping)
 
     async def stop(self) -> None:
         self._stopping = True
